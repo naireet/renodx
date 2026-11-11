@@ -1,0 +1,284 @@
+/*
+ * Copyright (C) 2026 RenoDX contributors
+ * SPDX-License-Identifier: MIT
+ */
+
+#define ImTextureID ImU64
+
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include <embed/shaders.h>
+
+#include "../../mods/shader.hpp"
+#include "../../mods/swapchain.hpp"
+#include "../../templates/settings.hpp"
+#include "../../utils/date.hpp"
+#include "../../utils/minhook.hpp"
+#include "../../utils/settings.hpp"
+#include "./shared.h"
+
+namespace {
+
+renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+
+ShaderInjectData shader_injection;
+
+// The recomp's present chain only becomes HDR capable with its own HDR output on (launcher
+// hdr=1, BB_HDR=1): the swapchain is then HDR10 and its inverse-tonemap pass is replaced here.
+// With HDR off the add-on stays inert and the game looks vanilla.
+bool hdr_output_enabled = false;
+float use_launcher_levels = 1.f;
+float force_dlss_hdr_input = 1.f;
+
+renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
+    {
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "HDR is off in the DRIVECLUB launcher (hdr=0): this mod is inactive. Turn HDR on in the launcher and restart.",
+            .section = "Status",
+            .tint = 0xFF5F5F,
+            .is_visible = []() { return !hdr_output_enabled; },
+        },
+    },
+    renodx::templates::settings::CreateDefaultSettings({
+        {"ToneMapType", &shader_injection.tone_map_type},
+        {"ToneMapPeakNits", &shader_injection.peak_white_nits},
+        {"ToneMapGameNits", &shader_injection.diffuse_white_nits},
+        {"ToneMapUINits", &shader_injection.graphics_white_nits},
+        {"ToneMapGammaCorrection", &shader_injection.gamma_correction},
+        {"SceneGradeStrength", &shader_injection.scene_grade_strength},
+    }),
+    {
+        new renodx::utils::settings::Setting{
+            .key = "UseLauncherLevels",
+            .binding = &use_launcher_levels,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 1.f,
+            .label = "Use Launcher HDR Levels",
+            .section = "Tone Mapping",
+            .tooltip = "On start, take Peak Brightness from the launcher's hdr_peak and Game/UI Brightness from the recomp's paper white (hdr.ini).",
+        },
+        new renodx::utils::settings::Setting{
+            .key = "LutScaling",
+            .binding = &shader_injection.custom_lut_scaling,
+            .default_value = 100.f,
+            .label = "LUT Highlight Extension",
+            .section = "Scene Grading",
+            .tooltip = "Compresses highlights into the game's grading LUT and expands them back out instead of clipping them.",
+            .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type > 0.f; },
+            .parse = [](float value) { return value * 0.01f; },
+            .is_visible = []() { return renodx::templates::settings::current_settings_mode >= 2.f; },
+        },
+    },
+    renodx::templates::settings::CreateDefaultSettings({
+        {"ColorGradeExposure", &shader_injection.tone_map_exposure},
+        {"ColorGradeHighlights", &shader_injection.tone_map_highlights},
+        {"ColorGradeShadows", &shader_injection.tone_map_shadows},
+        {"ColorGradeContrast", &shader_injection.tone_map_contrast},
+        {"ColorGradeSaturation", &shader_injection.tone_map_saturation},
+        {"ColorGradeHighlightSaturation", &shader_injection.tone_map_highlight_saturation},
+        {"ColorGradeBlowout", &shader_injection.tone_map_blowout},
+        {"ColorGradeFlare", &shader_injection.tone_map_flare},
+        {"FxBloom", &shader_injection.custom_bloom},
+    }),
+    {
+        new renodx::utils::settings::Setting{
+            .key = "ForceDlssHdrInput",
+            .binding = &force_dlss_hdr_input,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 1.f,
+            .label = "DLSS HDR Input",
+            .section = "Upscaling",
+            .tooltip = "The recomp feeds DLSS the game's linear HDR scene but creates it in SDR mode, which clips highlights. "
+                       "On: create DLSS with HDR input. Takes effect on the next game start.",
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
+            .section = "About",
+        },
+    },
+});
+
+void OnPresetOff() {
+  renodx::utils::settings::UpdateSettings({
+      {"ToneMapType", 0.f},
+      {"SceneGradeStrength", 100.f},
+      {"LutScaling", 0.f},
+      {"ColorGradeExposure", 1.f},
+      {"ColorGradeHighlights", 50.f},
+      {"ColorGradeShadows", 50.f},
+      {"ColorGradeContrast", 50.f},
+      {"ColorGradeSaturation", 50.f},
+      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeBlowout", 0.f},
+      {"ColorGradeFlare", 0.f},
+      {"FxBloom", 50.f},
+  });
+}
+
+// Mirror of the recomp's DLSS bridge ABI (gpu/dlss_bridge/bbport_dlss_bridge.h), only as far as
+// CreateFeature. Vulkan handles are kept opaque.
+struct BbDlssFeature {
+  uint32_t input_width;
+  uint32_t input_height;
+  uint32_t output_width;
+  uint32_t output_height;
+  int32_t quality;
+  int32_t depth_inverted;
+  uint32_t preset;
+  int32_t hdr;
+};
+
+using BbDlssCreateFeature = int32_t (*)(void* command, const BbDlssFeature* feature);
+
+struct BbDlssApi {
+  uint32_t abi;
+  void* configure;
+  void* instance_extensions;
+  void* device_extensions;
+  void* initialize;
+  BbDlssCreateFeature create_feature;
+};
+
+using BbDlssGetApi = const BbDlssApi* (*)();
+
+BbDlssCreateFeature original_dlss_create_feature = nullptr;
+
+int32_t DlssCreateFeatureWithHdrInput(void* command, const BbDlssFeature* feature) {
+  BbDlssFeature hdr_feature = *feature;
+  hdr_feature.hdr = 1;
+  return original_dlss_create_feature(command, &hdr_feature);
+}
+
+renodx::utils::minhook::Function dlss_create_feature_hook = {
+    BbDlssCreateFeature{nullptr},
+    &DlssCreateFeatureWithHdrInput,
+    &original_dlss_create_feature,
+};
+bool dlss_hook_installed = false;
+
+void OnInitDevice(reshade::api::device* device) {
+  if (dlss_hook_installed || force_dlss_hdr_input == 0.f) return;
+
+  // The bridge is loaded before the device exists: the recomp queries its Vulkan extensions.
+  HMODULE bridge = GetModuleHandleW(L"driveclub_dlss.dll");
+  if (bridge == nullptr) return;
+  auto get_api = reinterpret_cast<BbDlssGetApi>(GetProcAddress(bridge, "BbDlssGetApi"));
+  if (get_api == nullptr) return;
+  const BbDlssApi* api = get_api();
+  if (api == nullptr || api->create_feature == nullptr) return;
+
+  try {
+    dlss_create_feature_hook.target = reinterpret_cast<void*>(api->create_feature);
+    renodx::utils::minhook::Initialize();
+    renodx::utils::minhook::Create(dlss_create_feature_hook);
+    renodx::utils::minhook::Enable(dlss_create_feature_hook);
+    dlss_hook_installed = true;
+    reshade::log::message(reshade::log::level::info, "driveclub: DLSS is created with HDR input.");
+  } catch (const std::exception& e) {
+    reshade::log::message(reshade::log::level::warning, (std::string("driveclub: DLSS HDR hook failed: ") + e.what()).c_str());
+  }
+}
+
+}  // namespace
+
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
+extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX for DRIVECLUB (PC recomp)";
+
+BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
+  switch (fdw_reason) {
+    case DLL_PROCESS_ATTACH: {
+      if (!reshade::register_addon(h_module)) return FALSE;
+
+      const char* bb_hdr = std::getenv("BB_HDR");
+      hdr_output_enabled = bb_hdr != nullptr && std::string_view(bb_hdr) == "1";
+
+      renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
+      if (!hdr_output_enabled) {
+        reshade::log::message(reshade::log::level::warning, "driveclub: BB_HDR is not 1, staying inactive.");
+        break;
+      }
+      if (use_launcher_levels != 0.f) {
+        // The launcher passes hdr_peak as BB_HDR_PEAK; paper white lives in the recomp's hdr.ini
+        // (changed in game with Page Up/Down). Both are per streaming client under SPM.
+        if (const char* peak = std::getenv("BB_HDR_PEAK"); peak != nullptr) {
+          renodx::utils::settings::UpdateSetting("ToneMapPeakNits", std::strtof(peak, nullptr));
+        }
+        if (const char* user_directory = std::getenv("BB_GPU_USER_DIR"); user_directory != nullptr) {
+          std::ifstream hdr_ini(std::filesystem::path(user_directory) / "hdr.ini");
+          std::string line;
+          while (std::getline(hdr_ini, line)) {
+            if (!line.starts_with("paper=")) continue;
+            const float paper_nits = std::strtof(line.c_str() + 6, nullptr);
+            if (paper_nits > 0.f) {
+              renodx::utils::settings::UpdateSettings({
+                  {"ToneMapGameNits", paper_nits},
+                  {"ToneMapUINits", paper_nits},
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      // The recomp already presents HDR10 (A2B10G10R10 + ST2084): leave the swapchain alone and
+      // only upgrade the RGBA8 images between the game's final pass and the HDR output pass.
+      renodx::mods::swapchain::SetUseHDR10(true);
+      renodx::mods::swapchain::set_color_space = false;
+      renodx::mods::swapchain::prevent_full_screen = false;
+      renodx::mods::swapchain::force_borderless = false;
+      // Guest display buffer (output size, storage capable) and its pre-UI (hudless) copy.
+      renodx::mods::swapchain::resource_upgrade_infos.push_back({
+          .old_format = reshade::api::format::r8g8b8a8_typeless,
+          .new_format = reshade::api::format::r16g16b16a16_float,
+          .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::copy_dest,
+      });
+      // Presenter frames: sized to the game's aspect ratio inside the window, so not always the
+      // back buffer size. Guest render targets are storage capable; these are not.
+      renodx::mods::swapchain::resource_upgrade_infos.push_back({
+          .old_format = reshade::api::format::r8g8b8a8_typeless,
+          .new_format = reshade::api::format::r16g16b16a16_float,
+          .ignore_size = true,
+          .usage_include = reshade::api::resource_usage::render_target,
+          .usage_exclude = reshade::api::resource_usage::unordered_access,
+      });
+
+      // Vulkan: guest pipelines carry their own push constants; append the injection after them.
+      renodx::mods::shader::allow_multiple_push_constants = true;
+      renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
+
+      reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+      break;
+    }
+    case DLL_PROCESS_DETACH:
+      if (hdr_output_enabled) {
+        reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+        // On process exit (lpv_reserved set) the bridge may already be unmapped: leave it.
+        if (dlss_hook_installed && lpv_reserved == nullptr) {
+          renodx::utils::minhook::Disable(dlss_create_feature_hook);
+          renodx::utils::minhook::Remove(dlss_create_feature_hook);
+          renodx::utils::minhook::Uninitialize();
+          dlss_hook_installed = false;
+        }
+      }
+      renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
+      reshade::unregister_addon(h_module);
+      break;
+  }
+
+  if (hdr_output_enabled) {
+    renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
+    renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
+  }
+
+  return TRUE;
+}
