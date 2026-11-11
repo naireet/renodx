@@ -61,6 +61,13 @@ float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Bar
     // Vanilla: the LUT is sampled with clamp-to-edge addressing and the UNORM target clamps.
     color = saturate(lerp(untonemapped, SampleLUT(untonemapped), lut_strength));
   } else {
+    [branch]
+    if (CUSTOM_HIGHLIGHT_BOOST > 0.f) {
+      // Opt-in: the sky shader caps near 1.0, so lift near-white smoothly into HDR range.
+      float max_channel = renodx::math::Max(untonemapped);
+      untonemapped *= 1.f + CUSTOM_HIGHLIGHT_BOOST * smoothstep(0.8f, 1.2f, max_channel);
+    }
+
     // The LUT only covers [0, 1]. Compress the max channel into it, grade, then undo the
     // compression so highlights keep the LUT's hue and contrast without its hard clip.
     float lut_scale = lerp(1.f, renodx::tonemap::neutwo::ComputeMaxChannelScale(untonemapped), CUSTOM_LUT_SCALING);
@@ -78,7 +85,9 @@ float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Bar
     grade_config.blowout = -1.f * (RENODX_TONE_MAP_HIGHLIGHT_SATURATION - 1.f);
     color = renodx::color::grade::config::ApplyUserColorGrading(graded, grade_config);
 
-    float peak_ratio = RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS;
+    // SDR output keeps the scene within UI white: the HDR10 container then shows an SDR picture.
+    float peak_nits = (CUSTOM_OUTPUT_SDR != 0.f) ? RENODX_GRAPHICS_WHITE_NITS : RENODX_PEAK_WHITE_NITS;
+    float peak_ratio = peak_nits / RENODX_DIFFUSE_WHITE_NITS;
     [branch]
     if (RENODX_GAMMA_CORRECTION != 0.f) {
       peak_ratio = renodx::color::correct::Gamma(peak_ratio, true, RENODX_GAMMA_CORRECTION == 1.f ? 2.2f : 2.4f);

@@ -30,6 +30,9 @@ struct ShaderInjectData {
   float scene_grade_strength;
   float custom_bloom;
   float custom_lut_scaling;
+
+  float custom_highlight_boost;
+  float custom_output_sdr;
 };
 
 #ifndef __cplusplus
@@ -50,6 +53,8 @@ struct ShaderInjectData {
 #define RENODX_COLOR_GRADE_STRENGTH          shader_injection.scene_grade_strength
 #define CUSTOM_BLOOM                         shader_injection.custom_bloom
 #define CUSTOM_LUT_SCALING                   shader_injection.custom_lut_scaling
+#define CUSTOM_HIGHLIGHT_BOOST               shader_injection.custom_highlight_boost
+#define CUSTOM_OUTPUT_SDR                    shader_injection.custom_output_sdr
 
 // The game's final pass writes linear light into an sRGB render target and the UI blends in
 // linear over it, so the upgraded intermediate stays linear end to end. The recomp HDR output

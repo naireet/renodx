@@ -57,6 +57,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
     }),
     {
         new renodx::utils::settings::Setting{
+            .key = "OutputMode",
+            .binding = &shader_injection.custom_output_sdr,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Output Mode",
+            .section = "Tone Mapping",
+            .tooltip = "SDR keeps the picture within UI brightness for a quick comparison. For a real SDR signal turn HDR off in the launcher.",
+            .labels = {"HDR", "SDR"},
+        },
+        new renodx::utils::settings::Setting{
             .key = "UseLauncherLevels",
             .binding = &use_launcher_levels,
             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
@@ -91,6 +101,17 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
     }),
     {
         new renodx::utils::settings::Setting{
+            .key = "FxHighlightBoost",
+            .binding = &shader_injection.custom_highlight_boost,
+            .default_value = 0.f,
+            .label = "Highlight Boost",
+            .section = "Effects",
+            .tooltip = "Not in the original game. The game draws its sky capped near SDR white; this lifts near-white areas (sky, clouds) into HDR range. 0 = off.",
+            .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type > 0.f; },
+            .parse = [](float value) { return value * 0.03f; },
+        },
+        new renodx::utils::settings::Setting{
             .key = "ForceDlssHdrInput",
             .binding = &force_dlss_hdr_input,
             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
@@ -122,6 +143,7 @@ void OnPresetOff() {
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
       {"FxBloom", 50.f},
+      {"FxHighlightBoost", 0.f},
   });
 }
 
