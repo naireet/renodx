@@ -234,6 +234,9 @@ bool initialized = false;
 
 const auto RYUJINX_PROCESS_NAME = std::string_view("Ryujinx.exe");
 const auto CEMU_PROCESS_NAME = std::string_view("Cemu.exe");
+// Savage Wind: static recomp of Switch BotW 1.9.0 with its own Vulkan renderer. Its shaders are only visible to
+// ReShade with pipeline libraries off (launch option SAVAGEWIND_VK_NO_GPL).
+const auto SAVAGEWIND_PROCESS_NAME = std::string_view("savagewind.exe");
 const auto RYUJINX_LOADED_TITLE_MARKER = std::string_view("Application Loaded:");
 const std::array<std::string_view, 2> ACCEPTED_RYUJINX_TITLES = {
     "01007ef00011e000",
@@ -381,6 +384,23 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             .dimensions = dimensions,
             .min_dimensions = min_dimensions,
         });
+
+        if (filename == SAVAGEWIND_PROCESS_NAME) {
+          // Savage Wind copies the tonemapped frame (and HUD) into an 8-bit sRGB image with its own pass (vertex
+          // shader 0x27EB40BF), and presents that image through a UNORM view. Upgrading it keeps HDR and linear.
+          renodx_custom::utils::shader_hotswap::targets.clear();
+          for (int i = 0; i < 4; i++) {
+            renodx_custom::utils::shader_hotswap::targets.push_back({
+                .old_format = reshade::api::format::r8g8b8a8_typeless,
+                .new_format = target_format,
+                .shader_hash = 0x27EB40BF,
+                .use_resource_view_cloning = true,
+                .ignore_reset = true,
+                .view_upgrades = view_upgrades,
+                .min_dimensions = min_dimensions,
+            });
+          }
+        }
       }
 
       if (!initialized) {
