@@ -29,6 +29,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 ShaderInjectData shader_injection;
 
 bool isRyujinx = false;
+bool isSavageWind = false;
 
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     renodx::templates::settings::CreateDefaultSettings({
@@ -133,6 +134,32 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         //     .parse = [](float value) { return value * 0.01f; },
         //     .is_visible = []() { return settings[0]->GetValue() >= 2.f; },
         // },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Recommended",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "Tuned Savage Wind look: a little less contrast, lifted shadows, softer highlights."
+                       "\nLeaves brightness (peak, game and UI nits) and gamma correction untouched.",
+            .on_change = []() {
+              renodx::utils::settings::UpdateSettings({
+                  {"ToneMapType", 1.f},
+                  {"SDRBlendFactor", 18.f},
+                  {"ColorGradeScene", 70.f},
+                  {"ColorGradeBlowout", 65.f},
+                  {"ColorGradeExposure", 1.f},
+                  {"ColorGradeHighlights", 46.f},
+                  {"ColorGradeShadows", 56.f},
+                  {"ColorGradeContrast", 44.f},
+                  {"ColorGradeSaturation", 50.f},
+                  {"ColorGradeHighlightSaturation", 50.f},
+                  {"ColorGradeFlare", 0.f},
+                  {"VanillaSaturation", 100.f},
+                  {"FxHueClip", 100.f},
+              });
+            },
+            .is_visible = []() { return isSavageWind; },
+        },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::BUTTON,
             .label = "RenoDX Discord",
@@ -386,6 +413,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         });
 
         if (filename == SAVAGEWIND_PROCESS_NAME) {
+          isSavageWind = true;
           // Savage Wind copies the tonemapped frame (and HUD) into an 8-bit sRGB image with its own pass (vertex
           // shader 0x27EB40BF), and presents that image through a UNORM view. Upgrading it keeps HDR and linear.
           renodx_custom::utils::shader_hotswap::targets.clear();
