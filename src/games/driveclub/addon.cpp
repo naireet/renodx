@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -21,6 +22,7 @@
 #include "../../templates/settings.hpp"
 #include "../../utils/date.hpp"
 #include "../../utils/minhook.hpp"
+#include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "./shared.h"
 
@@ -34,11 +36,36 @@ ShaderInjectData shader_injection;
 // hdr=1, BB_HDR=1): the swapchain is then HDR10 and its inverse-tonemap pass is replaced here.
 // With HDR off the add-on stays inert and the game looks vanilla.
 bool hdr_output_enabled = false;
-float use_launcher_levels = 1.f;
 float force_dlss_hdr_input = 1.f;
+
+void ApplyRecommendedLook() {
+  renodx::utils::settings::UpdateSettings({
+      {"ToneMapType", 1.f},
+      {"SceneGradeStrength", 100.f},
+      {"LutScaling", 100.f},
+      {"ColorGradeExposure", 1.f},
+      {"ColorGradeHighlights", 50.f},
+      {"ColorGradeShadows", 50.f},
+      {"ColorGradeContrast", 50.f},
+      {"ColorGradeSaturation", 50.f},
+      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeBlowout", 0.f},
+      {"ColorGradeFlare", 0.f},
+      {"FxBloom", 50.f},
+      {"FxHighlightBoost", 0.f},
+  });
+}
 
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     {
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Recommended",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "Restores the recommended look (grading only; brightness levels are left alone).",
+            .on_change = &ApplyRecommendedLook,
+        },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = "HDR is off in the DRIVECLUB launcher (hdr=0): this mod is inactive. Turn HDR on in the launcher and restart.",
@@ -51,7 +78,6 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         {"ToneMapType", &shader_injection.tone_map_type},
         {"ToneMapPeakNits", &shader_injection.peak_white_nits},
         {"ToneMapGameNits", &shader_injection.diffuse_white_nits},
-        {"ToneMapUINits", &shader_injection.graphics_white_nits},
         {"ToneMapGammaCorrection", &shader_injection.gamma_correction},
         {"SceneGradeStrength", &shader_injection.scene_grade_strength},
     }),
@@ -65,15 +91,6 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .section = "Tone Mapping",
             .tooltip = "SDR keeps the picture within UI brightness for a quick comparison. For a real SDR signal turn HDR off in the launcher.",
             .labels = {"HDR", "SDR"},
-        },
-        new renodx::utils::settings::Setting{
-            .key = "UseLauncherLevels",
-            .binding = &use_launcher_levels,
-            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-            .default_value = 1.f,
-            .label = "Use Launcher HDR Levels",
-            .section = "Tone Mapping",
-            .tooltip = "On start, take Peak Brightness from the launcher's hdr_peak and Game/UI Brightness from the recomp's paper white (hdr.ini).",
         },
         new renodx::utils::settings::Setting{
             .key = "LutScaling",
@@ -188,6 +205,38 @@ renodx::utils::minhook::Function dlss_create_feature_hook = {
 };
 bool dlss_hook_installed = false;
 
+#ifndef NDEBUG
+// Debug builds only: <exe dir>\renodx-dev\driveclub-override.ini (Key=value lines) is applied to
+// the live settings when it changes, so unattended captures can A/B settings without the overlay.
+void OnPresentDevOverride(
+    reshade::api::command_queue* queue,
+    reshade::api::swapchain* swapchain,
+    const reshade::api::rect* source_rect,
+    const reshade::api::rect* dest_rect,
+    uint32_t dirty_rect_count,
+    const reshade::api::rect* dirty_rects) {
+  static uint32_t frame = 0;
+  static std::filesystem::file_time_type applied_write_time;
+  if (++frame % 60 != 0) return;
+  const auto path =
+      renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev" / "driveclub-override.ini";
+  std::error_code error;
+  const auto write_time = std::filesystem::last_write_time(path, error);
+  if (error || write_time == applied_write_time) return;
+  applied_write_time = write_time;
+  std::ifstream file(path);
+  std::string line;
+  while (std::getline(file, line)) {
+    const auto separator = line.find('=');
+    if (separator == std::string::npos) continue;
+    const auto key = line.substr(0, separator);
+    const float value = std::strtof(line.c_str() + separator + 1, nullptr);
+    renodx::utils::settings::UpdateSetting(key, value);
+    reshade::log::message(reshade::log::level::info, ("driveclub: dev override " + key + "=" + std::to_string(value)).c_str());
+  }
+}
+#endif
+
 void OnInitDevice(reshade::api::device* device) {
   if (dlss_hook_installed || force_dlss_hdr_input == 0.f) return;
 
@@ -229,28 +278,25 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         reshade::log::message(reshade::log::level::warning, "driveclub: BB_HDR is not 1, staying inactive.");
         break;
       }
-      if (use_launcher_levels != 0.f) {
-        // The launcher passes hdr_peak as BB_HDR_PEAK; paper white lives in the recomp's hdr.ini
-        // (changed in game with Page Up/Down). Both are per streaming client under SPM.
-        if (const char* peak = std::getenv("BB_HDR_PEAK"); peak != nullptr) {
-          renodx::utils::settings::UpdateSetting("ToneMapPeakNits", std::strtof(peak, nullptr));
-        }
-        if (const char* user_directory = std::getenv("BB_GPU_USER_DIR"); user_directory != nullptr) {
-          std::ifstream hdr_ini(std::filesystem::path(user_directory) / "hdr.ini");
-          std::string line;
-          while (std::getline(hdr_ini, line)) {
-            if (!line.starts_with("paper=")) continue;
-            const float paper_nits = std::strtof(line.c_str() + 6, nullptr);
-            if (paper_nits > 0.f) {
-              renodx::utils::settings::UpdateSettings({
-                  {"ToneMapGameNits", paper_nits},
-                  {"ToneMapUINits", paper_nits},
-              });
-            }
-            break;
+
+      // The recomp's HDR output pass (replaced by output_0x4B878762) scales the frame by its own
+      // paper white, which it reads from data\user\hdr.ini at start (launcher hdr_paper, Page Up /
+      // Page Down in game). Host passes get no RenoDX constants, so the guest composite is scaled
+      // against that paper white instead: scene white lands at Game Brightness, UI at paper white.
+      shader_injection.custom_output_paper = 200.f;
+      if (const char* user_directory = std::getenv("BB_GPU_USER_DIR"); user_directory != nullptr) {
+        std::ifstream hdr_ini(std::filesystem::path(user_directory) / "hdr.ini");
+        std::string line;
+        while (std::getline(hdr_ini, line)) {
+          if (!line.starts_with("paper=")) continue;
+          if (const float paper_nits = std::strtof(line.c_str() + 6, nullptr); paper_nits > 0.f) {
+            shader_injection.custom_output_paper = paper_nits;
           }
+          break;
         }
       }
+      reshade::log::message(reshade::log::level::info,
+                            ("driveclub: recomp paper white " + std::to_string(shader_injection.custom_output_paper)).c_str());
 
       // The recomp already presents HDR10 (A2B10G10R10 + ST2084): leave the swapchain alone and
       // only upgrade the RGBA8 images between the game's final pass and the HDR output pass.
@@ -279,11 +325,17 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
 
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+#ifndef NDEBUG
+      reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+#endif
       break;
     }
     case DLL_PROCESS_DETACH:
       if (hdr_output_enabled) {
         reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+#ifndef NDEBUG
+        reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
+#endif
         // On process exit (lpv_reserved set) the bridge may already be unmapped: leave it.
         if (dlss_hook_installed && lpv_reserved == nullptr) {
           renodx::utils::minhook::Disable(dlss_create_feature_hook);

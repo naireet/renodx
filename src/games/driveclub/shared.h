@@ -13,7 +13,6 @@
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;
-  float graphics_white_nits;
   float tone_map_type;
 
   float tone_map_exposure;
@@ -33,13 +32,14 @@ struct ShaderInjectData {
 
   float custom_highlight_boost;
   float custom_output_sdr;
+  float custom_output_paper;
 };
 
 #ifndef __cplusplus
 
 #define RENODX_PEAK_WHITE_NITS               shader_injection.peak_white_nits
 #define RENODX_DIFFUSE_WHITE_NITS            shader_injection.diffuse_white_nits
-#define RENODX_GRAPHICS_WHITE_NITS           shader_injection.graphics_white_nits
+#define RENODX_GRAPHICS_WHITE_NITS           shader_injection.custom_output_paper
 #define RENODX_TONE_MAP_TYPE                 shader_injection.tone_map_type
 #define RENODX_TONE_MAP_EXPOSURE             shader_injection.tone_map_exposure
 #define RENODX_TONE_MAP_HIGHLIGHTS           shader_injection.tone_map_highlights
@@ -55,11 +55,15 @@ struct ShaderInjectData {
 #define CUSTOM_LUT_SCALING                   shader_injection.custom_lut_scaling
 #define CUSTOM_HIGHLIGHT_BOOST               shader_injection.custom_highlight_boost
 #define CUSTOM_OUTPUT_SDR                    shader_injection.custom_output_sdr
+#define CUSTOM_OUTPUT_PAPER                  shader_injection.custom_output_paper
 
 // The game's final pass writes linear light into an sRGB render target and the UI blends in
-// linear over it, so the upgraded intermediate stays linear end to end. The recomp HDR output
-// pass (output_0x4B878762) always applies 2.2 gamma correction before encoding PQ.
+// linear over it, so the upgraded intermediate stays linear end to end. 1.0 is the recomp's paper
+// white (CUSTOM_OUTPUT_PAPER): its HDR output pass (output_0x4B878762) multiplies by it after a
+// fixed 2.2 gamma correction, so the intermediate pass pre-compensates that 2.2 and applies the
+// user's gamma correction setting instead.
 #define RENODX_INTERMEDIATE_ENCODING       0.f
+#define RENODX_INTERMEDIATE_SCALING        (RENODX_DIFFUSE_WHITE_NITS / CUSTOM_OUTPUT_PAPER)
 #define RENODX_SWAP_CHAIN_DECODING         0.f
 #define RENODX_SWAP_CHAIN_GAMMA_CORRECTION renodx::draw::GAMMA_CORRECTION_GAMMA_2_2
 
