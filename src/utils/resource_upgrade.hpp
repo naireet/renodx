@@ -1732,11 +1732,14 @@ inline reshade::api::resource ResolveTextureTransferBridge(
                        | reshade::api::resource_usage::copy_dest;
   bridge_desc->flags = reshade::api::resource_flags::none;
 
+  // No initial state: ReShade would transition it on the queue's immediate command list and submit
+  // right away from this (recording) thread, racing the application's own queue submissions. Users
+  // transition it from undefined inside their command list instead.
   reshade::api::resource created_bridge;
   const bool created = device->create_resource(
       bridge_desc.value(),
       nullptr,
-      reshade::api::resource_usage::copy_dest,
+      reshade::api::resource_usage::undefined,
       &created_bridge);
   if (!created || created_bridge.handle == 0u) return {0u};
 
@@ -1876,6 +1879,12 @@ inline bool OnCopyBufferToTexture(
                                               buffer_target);
     if (conversion_texture.handle == 0u) return false;
 
+    if (!use_base_texture) {
+      cmd_list->barrier(
+          conversion_texture,
+          reshade::api::resource_usage::undefined,
+          reshade::api::resource_usage::copy_dest);
+    }
     cmd_list->copy_buffer_to_texture(
         source,
         source_offset,
@@ -2020,6 +2029,11 @@ inline bool OnCopyTextureToBuffer(
       cmd_list->barrier(
           conversion_texture,
           reshade::api::resource_usage::copy_source,
+          reshade::api::resource_usage::copy_dest);
+    } else {
+      cmd_list->barrier(
+          conversion_texture,
+          reshade::api::resource_usage::undefined,
           reshade::api::resource_usage::copy_dest);
     }
 
