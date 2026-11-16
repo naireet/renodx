@@ -41,9 +41,6 @@ recapture guest hashes, follow the Automation recipe below, then use DevKit:
 ## Requirements
 
 - Launcher `HDR = on` (`hdr=1`). With HDR off the add-on stays inactive and the game is vanilla.
-- Launcher `Fullscreen = on` (`full=1`). Windowed runs under ReShade crashed in the NVIDIA driver
-  (`nvoglv64.dll+0xfaa9b5`) on the present thread in 3 of 6 test runs, shortly after start. No
-  fullscreen run has crashed.
 - ReShade 6.x with add-on support as a Vulkan layer, with `DriveClubGame.exe` in `ReShadeApps.ini`.
 - The launcher sets `VK_LOADER_LAYERS_DISABLE=~implicit~` unless overlays are allowed, which blocks
   ReShade. Start the game through a wrapper that pre-sets the variables:

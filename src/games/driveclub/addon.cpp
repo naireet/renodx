@@ -11,6 +11,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -310,15 +311,21 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           .new_format = reshade::api::format::r16g16b16a16_float,
           .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::copy_dest,
       });
-      // Presenter frames: sized to the game's aspect ratio inside the window, so not always the
-      // back buffer size. Guest render targets are storage capable; these are not.
-      renodx::mods::swapchain::resource_upgrade_infos.push_back({
-          .old_format = reshade::api::format::r8g8b8a8_typeless,
-          .new_format = reshade::api::format::r16g16b16a16_float,
-          .ignore_size = true,
-          .usage_include = reshade::api::resource_usage::render_target,
-          .usage_exclude = reshade::api::resource_usage::unordered_access,
-      });
+      // Presenter frames: fitted to the window at the game's aspect ratio, so either their width
+      // or their height is the back buffer's. Never match on usage alone: the recomp drops storage
+      // usage from sRGB guest textures too, and upgrading those makes every texture upload create a
+      // transfer bridge image on the game's loading threads, which crashed the driver during load.
+      constexpr auto BACK_BUFFER = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER;
+      constexpr auto ANY = renodx::utils::resource::ResourceUpgradeInfo::ANY;
+      for (const auto& [width, height] : {std::pair{BACK_BUFFER, ANY}, std::pair{ANY, BACK_BUFFER}}) {
+        renodx::mods::swapchain::resource_upgrade_infos.push_back({
+            .old_format = reshade::api::format::r8g8b8a8_typeless,
+            .new_format = reshade::api::format::r16g16b16a16_float,
+            .dimensions = {.width = width, .height = height, .depth = ANY},
+            .usage_include = reshade::api::resource_usage::render_target,
+            .usage_exclude = reshade::api::resource_usage::unordered_access,
+        });
+      }
 
       // Vulkan: guest pipelines carry their own push constants; append the injection after them.
       renodx::mods::shader::allow_multiple_push_constants = true;
