@@ -61,6 +61,8 @@ recapture guest hashes, follow the Automation recipe below, then use DevKit:
   brightness levels.
 - **Tone Mapper: Vanilla** keeps the game's clamp and LUT tonemap at SDR range. **Preset Off** also
   resets grading. **Output Mode: SDR** limits the picture to paper white for a quick A/B.
+- **Temperature** and **Tint** (Color Grading, 50 = the game's own D65 white) warm/cool and magenta/green the picture
+  with a Bradford white-balance shift. Not in the original game; ignored with Tone Mapper set to Vanilla.
 - **Highlight Boost** (off by default) is not in the original game: it lifts near-white areas into
   HDR range.
 

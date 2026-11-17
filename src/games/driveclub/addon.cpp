@@ -54,6 +54,8 @@ void ApplyRecommendedLook() {
       {"ColorGradeFlare", 0.f},
       {"FxBloom", 50.f},
       {"FxHighlightBoost", 0.f},
+      {"ColorGradeTemperature", 50.f},
+      {"ColorGradeTint", 50.f},
   });
 }
 
@@ -119,6 +121,28 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
     }),
     {
         new renodx::utils::settings::Setting{
+            .key = "ColorGradeTemperature",
+            .binding = &shader_injection.custom_white_balance_temperature,
+            .default_value = 50.f,
+            .label = "Temperature",
+            .section = "Color Grading",
+            .tooltip = "Not in the original game. Warmer (higher) or cooler (lower) white. 50 = the game's own white (D65).",
+            .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type > 0.f; },
+            .parse = [](float value) { return (value - 50.f) * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeTint",
+            .binding = &shader_injection.custom_white_balance_tint,
+            .default_value = 50.f,
+            .label = "Tint",
+            .section = "Color Grading",
+            .tooltip = "Not in the original game. Magenta (higher) or green (lower) white. 50 = the game's own white.",
+            .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type > 0.f; },
+            .parse = [](float value) { return (value - 50.f) * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
             .key = "FxHighlightBoost",
             .binding = &shader_injection.custom_highlight_boost,
             .default_value = 0.f,
@@ -162,6 +186,8 @@ void OnPresetOff() {
       {"ColorGradeFlare", 0.f},
       {"FxBloom", 50.f},
       {"FxHighlightBoost", 0.f},
+      {"ColorGradeTemperature", 50.f},
+      {"ColorGradeTint", 50.f},
   });
 }
 

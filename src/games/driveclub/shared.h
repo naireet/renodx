@@ -33,6 +33,8 @@ struct ShaderInjectData {
   float custom_highlight_boost;
   float custom_output_sdr;
   float custom_output_paper;
+  float custom_white_balance_temperature;
+  float custom_white_balance_tint;
 };
 
 #ifndef __cplusplus
@@ -56,6 +58,8 @@ struct ShaderInjectData {
 #define CUSTOM_HIGHLIGHT_BOOST               shader_injection.custom_highlight_boost
 #define CUSTOM_OUTPUT_SDR                    shader_injection.custom_output_sdr
 #define CUSTOM_OUTPUT_PAPER                  shader_injection.custom_output_paper
+#define CUSTOM_WHITE_BALANCE_TEMPERATURE     shader_injection.custom_white_balance_temperature
+#define CUSTOM_WHITE_BALANCE_TINT            shader_injection.custom_white_balance_tint
 
 // The game's final pass writes linear light into an sRGB render target and the UI blends in
 // linear over it, so the upgraded intermediate stays linear end to end. 1.0 is the recomp's paper
