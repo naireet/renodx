@@ -36,16 +36,22 @@ ShaderInjectData shader_injection;
 // pass, which is replaced here. With an SDR swapchain the composite stays vanilla.
 bool hdr_swapchain = false;
 
+constexpr float RECOMMENDED_EXPOSURE = 1.25f;
+constexpr float RECOMMENDED_SHADOWS = 55.f;
+constexpr float RECOMMENDED_CONTRAST = 50.f;
+constexpr float RECOMMENDED_SATURATION = 58.f;
+constexpr float RECOMMENDED_HIGHLIGHT_SATURATION = 52.f;
+
 void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
       {"SceneGradeStrength", 100.f},
-      {"ColorGradeExposure", 1.f},
+      {"ColorGradeExposure", RECOMMENDED_EXPOSURE},
       {"ColorGradeHighlights", 50.f},
-      {"ColorGradeShadows", 50.f},
-      {"ColorGradeContrast", 50.f},
-      {"ColorGradeSaturation", 50.f},
-      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeShadows", RECOMMENDED_SHADOWS},
+      {"ColorGradeContrast", RECOMMENDED_CONTRAST},
+      {"ColorGradeSaturation", RECOMMENDED_SATURATION},
+      {"ColorGradeHighlightSaturation", RECOMMENDED_HIGHLIGHT_SATURATION},
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
   });
@@ -69,20 +75,23 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .is_visible = []() { return !hdr_swapchain; },
         },
     },
+    // Recommended look defaults (look loop round 2): the vanilla grade reads dim and muted on an HDR
+    // display, so a little more exposure, shadow lift and colour.
     renodx::templates::settings::CreateDefaultSettings({
-        {"ToneMapType", &shader_injection.tone_map_type},
-        {"ToneMapPeakNits", &shader_injection.peak_white_nits},
-        {"ToneMapGameNits", &shader_injection.diffuse_white_nits},
-        {"ToneMapUINits", &shader_injection.graphics_white_nits},
-        {"SceneGradeStrength", &shader_injection.scene_grade_strength},
-        {"ColorGradeExposure", &shader_injection.tone_map_exposure},
-        {"ColorGradeHighlights", &shader_injection.tone_map_highlights},
-        {"ColorGradeShadows", &shader_injection.tone_map_shadows},
-        {"ColorGradeContrast", &shader_injection.tone_map_contrast},
-        {"ColorGradeSaturation", &shader_injection.tone_map_saturation},
-        {"ColorGradeHighlightSaturation", &shader_injection.tone_map_highlight_saturation},
-        {"ColorGradeBlowout", &shader_injection.tone_map_blowout},
-        {"ColorGradeFlare", &shader_injection.tone_map_flare},
+        {"ToneMapType", {.binding = &shader_injection.tone_map_type}},
+        {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
+        {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
+        {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
+        {"SceneGradeStrength", {.binding = &shader_injection.scene_grade_strength}},
+        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure, .default_value = RECOMMENDED_EXPOSURE}},
+        {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
+        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows, .default_value = RECOMMENDED_SHADOWS}},
+        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast, .default_value = RECOMMENDED_CONTRAST}},
+        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation, .default_value = RECOMMENDED_SATURATION}},
+        {"ColorGradeHighlightSaturation",
+         {.binding = &shader_injection.tone_map_highlight_saturation, .default_value = RECOMMENDED_HIGHLIGHT_SATURATION}},
+        {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout}},
+        {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
     }),
     {
         new renodx::utils::settings::Setting{

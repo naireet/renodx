@@ -20,10 +20,23 @@
 #extension GL_EXT_spirv_intrinsics : require
 layout(early_fragment_tests) in;
 
+// RenoDX shader injection (shared.h ShaderInjectData), only the fields used here.
 layout(push_constant, std430) uniform Fm4ShaderInjection
 {
+    layout(offset = 12) float tone_map_type;
+    layout(offset = 16) float exposure;
+    layout(offset = 32) float saturation;
     layout(offset = 52) float hdr_output;
 } fm4_injection;
+
+// encoding.hlsli EncodeFm4Scene: gamma 2.0 code scaled to 0.8 up to SDR white, log2 steps above.
+vec3 EncodeFm4Scene(vec3 linear_color)
+{
+    linear_color = max(linear_color, vec3(0.0));
+    vec3 sdr = 0.8 * sqrt(min(linear_color, vec3(1.0)));
+    vec3 hdr = 0.8 + 0.2 * clamp(log2(max(linear_color, vec3(1.0))) / 4.0, 0.0, 1.0);
+    return mix(hdr, sdr, lessThanEqual(linear_color, vec3(1.0)));
+}
 layout(set = 1, binding = 0, scalar) uniform XeSystemConstants
 {
     layout(offset = 0) uint flags;
@@ -4188,6 +4201,15 @@ void main()
     xe_out_fragment_data_0 = vec4(_5540.x, _5540.y, _5540.z, _5499.w);
     if (fm4_injection.hdr_output != 0.0)
     {
-        xe_out_fragment_data_0 = vec4(xe_out_fragment_data_0.xyz * 0.800000011920928955078125, 0.3333333432674407958984375);
+        // Vanilla code in the encoding's SDR range; RenoDRT mode applies the user's exposure and
+        // saturation in the game's linear (code squared) domain, as the race composite grades.
+        vec3 vanilla_linear = xe_out_fragment_data_0.xyz * xe_out_fragment_data_0.xyz;
+        if (fm4_injection.tone_map_type != 0.0)
+        {
+            vanilla_linear *= fm4_injection.exposure;
+            float luminance = dot(vanilla_linear, vec3(0.2126, 0.7152, 0.0722));
+            vanilla_linear = max(vec3(0.0), mix(vec3(luminance), vanilla_linear, fm4_injection.saturation));
+        }
+        xe_out_fragment_data_0 = vec4(EncodeFm4Scene(vanilla_linear), 0.3333333432674407958984375);
     }
 }

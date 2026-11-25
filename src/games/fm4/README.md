@@ -41,13 +41,18 @@ With an SDR swapchain (Windows HDR off) the composites stay vanilla.
 
 ## Recommended look
 
-Tone Mapper **RenoDRT**, every grading slider at its default (the **Recommended** button). That is
-the vanilla look in the SDR range with highlights rolled off to the peak.
+Tone Mapper **RenoDRT** with the defaults (the **Recommended** button): Exposure 1.25, Shadows 55,
+Contrast 50, Saturation 58, Highlight Saturation 52. The vanilla grade reads dim and muted on an HDR
+display; this keeps its hues (worst-hue ratio 1.47, drift 5°) with brighter midtones (p50 +24 %)
+and more colour (Oklab chroma 0.028 → 0.039), highlights rolled off to the peak. Tone Mapper
+**Vanilla** is the faithful SDR reference.
 
 ## Known limits
 
-- The showroom, menus with a 3D car, pre-race fly-bys and photo mode use the depth-of-field
-  composite, which is vanilla SDR range (no HDR highlights) for now.
+- The paint showroom uses the depth-of-field composite `0xF92BFCA8`: vanilla range (no HDR
+  highlights), with RenoDRT Exposure/Saturation applied. Pre-race fly-bys use a third composite,
+  `0xEF22E319` (not replaced), shown as SDR at UI brightness. No vignette slider yet: the
+  vignette is in these depth-of-field composites, not in races.
 - Behind translucent HUD elements the scene is shown with the UI decode, about 0.6× as bright.
 - With FXAA instead of an upscaler the recomp uses another swap gamma variant (not replaced):
   frames without a HUD (fly-bys) then show at UI decode.
