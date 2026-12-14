@@ -4,10 +4,12 @@
 
 #pragma once
 
+#include <d3d12.h>
 #include <windows.h>
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -54,6 +56,8 @@ struct Counters {
   std::atomic_uint32_t encodes = 0u;
   std::atomic_uint32_t foreign_present_barriers = 0u;
   std::atomic_uint32_t uncloned_present_barriers = 0u;
+  std::atomic_uint32_t unencodable_present_barriers = 0u;
+  std::atomic_uint32_t logged_unencodable_barriers = 0u;
   std::atomic_uint32_t copies_from_cloned = 0u;
   std::atomic_uint32_t copies_from_uncloned = 0u;
   std::atomic_uint32_t preencoded_presents = 0u;
@@ -229,7 +233,36 @@ static void OnBarrier(
     }
     if (!can_encode) continue;
 
+    // The encode below transitions the clone from the game's old state to copy_source and records a copy and a draw.
+    // That is only valid for a freshly rendered frame (shader_resource or render_target) on a direct command list.
+    // Other game transitions to PRESENT, such as COPY_SOURCE -> PRESENT after a photo/screenshot readback or a
+    // transition recorded on a copy or compute list, would record an invalid barrier or draw and make the game's
+    // Close() fail with E_INVALIDARG. Skip them; the frame's own transition or the present-time encode covers it.
+    static constexpr auto ENCODABLE_OLD_STATES =
+        reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::render_target;
+    const bool is_rendered_frame = old_states[i] != reshade::api::resource_usage::undefined
+                                   && (old_states[i] & ~ENCODABLE_OLD_STATES) == reshade::api::resource_usage::undefined;
     auto* device = cmd_list->get_device();
+    auto command_list_type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (device->get_api() == reshade::api::device_api::d3d12) {
+      command_list_type = std::bit_cast<ID3D12CommandList*>(static_cast<uintptr_t>(cmd_list->get_native()))->GetType();
+    }
+    if (!is_rendered_frame || command_list_type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+      counters.unencodable_present_barriers.fetch_add(1u);
+      if (counters.logged_unencodable_barriers.fetch_add(1u) < MAX_LOGGED_EVENTS) {
+        std::stringstream s;
+        s << "frame_generation::OnBarrier(skip unencodable";
+        s << ", resource: " << PRINT_PTR(resources[i].handle);
+        s << (is_swap_chain ? " (swapchain)" : " (source)");
+        s << ", old_state: " << old_states[i];
+        s << ", command_list_type: " << static_cast<uint32_t>(command_list_type);
+        s << ", thread: " << GetCurrentThreadId();
+        s << ")";
+        reshade::log::message(reshade::log::level::warning, s.str().c_str());
+      }
+      continue;
+    }
+
     std::unique_lock lock(encode_state.mutex);
     if (encode_state.scratch.handle == 0u
         || encode_state.scratch_desc.texture.width != clone_desc.texture.width
@@ -317,6 +350,7 @@ static void OnPresent(
   s << ", encodes: " << counters.encodes.load();
   s << ", foreign present barriers: " << counters.foreign_present_barriers.load();
   s << ", uncloned present barriers: " << counters.uncloned_present_barriers.load();
+  s << ", unencodable present barriers: " << counters.unencodable_present_barriers.load();
   s << ", copies to swapchain from cloned: " << counters.copies_from_cloned.load();
   s << ", from uncloned: " << counters.copies_from_uncloned.load();
   s << ", sources: " << source_count;
