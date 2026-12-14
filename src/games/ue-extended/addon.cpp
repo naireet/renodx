@@ -23,6 +23,7 @@
 #include "../../utils/shader_dump.hpp"
 #include "../../utils/state.hpp"
 #include "../../utils/swapchain.hpp"
+#include "./frame_generation.hpp"
 #include "./shared.h"
 
 namespace {
@@ -1154,6 +1155,7 @@ const std::unordered_map<std::string, GameSettings> GAME_SETTINGS = {
             {"Upgrade_CopyDestinations", 1.f},
             {"Upgrade_B8G8R8A8_TYPELESS", UPGRADE_TYPE_OUTPUT_SIZE},
             {"Upgrade_R10G10B10A2_UNORM", UPGRADE_TYPE_OUTPUT_SIZE},
+            {"FrameGenerationCompatibility", 1.f},
         },
     },
     {
@@ -1162,6 +1164,7 @@ const std::unordered_map<std::string, GameSettings> GAME_SETTINGS = {
             {"Upgrade_CopyDestinations", 1.f},
             {"Upgrade_B8G8R8A8_TYPELESS", UPGRADE_TYPE_OUTPUT_SIZE},
             {"Upgrade_R10G10B10A2_UNORM", UPGRADE_TYPE_OUTPUT_SIZE},
+            {"FrameGenerationCompatibility", 1.f},
         },
     },
     {
@@ -2388,6 +2391,25 @@ void AddAdvancedSettings() {
     shader_injection.processing_use_scrgb = scrgb_setting->GetValue();
     renodx::mods::swapchain::SetUseHDR10(scrgb_setting->GetValue() == 0);
   }
+  {
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "FrameGenerationCompatibility",
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Frame Generation Compatibility",
+        .section = "Resource Upgrades",
+        .tooltip = "Encodes HDR10 before the game's own DLSS Frame Generation reads the frame.\nFixes highlights flickering between real and generated frames.",
+        .labels = {
+            "Off",
+            "On",
+        },
+        .is_global = true,
+        .is_visible = []() { return current_settings_mode >= 2.f; },
+    };
+    add_setting(setting);
+
+    frame_generation::enabled = setting->GetValue() != 0.f && g_path != 0.f && shader_injection.processing_use_scrgb == 0.f;
+  }
 
   {
     auto* force_borderless_setting = new renodx::utils::settings::Setting{
@@ -2501,6 +2523,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::mods::swapchain::expected_constant_buffer_space = 50;
 
         renodx::mods::swapchain::use_resource_cloning = true;
+        frame_generation::vertex_shader = __swap_chain_proxy_vertex_shader_dx12;
+        frame_generation::pixel_shader = __frame_generation_encode_dx12;
         renodx::mods::swapchain::swap_chain_proxy_shaders = {
             {
                 reshade::api::device_api::d3d11,
@@ -2562,6 +2586,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   // end last preset code
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   //
+  // Registers its present event before the swap chain proxy pass reads the pre-encoded flag.
+  frame_generation::Use(fdw_reason, &shader_injection, &shader_injection.swap_chain_preencoded);
   if (g_path != 0.f) {
     renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   }
