@@ -32,7 +32,16 @@ std::unordered_set<std::uint32_t> drawn_shaders;
 
 renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 
-ShaderInjectData shader_injection;
+// The swap chain proxy pass gets one extra constant; game shader layouts keep the original size.
+struct SwapChainInjectData {
+  ShaderInjectData shader_injection;
+  // HLSL starts the member after a struct on the next register (c9.x).
+  float padding[(4 - (sizeof(ShaderInjectData) / sizeof(float)) % 4) % 4];
+  float swap_chain_preencoded;
+};
+static_assert(offsetof(SwapChainInjectData, swap_chain_preencoded) % 16 == 0);
+SwapChainInjectData swap_chain_injection;
+ShaderInjectData& shader_injection = swap_chain_injection.shader_injection;
 
 float current_settings_mode = 0;
 
@@ -2587,9 +2596,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   //
   // Registers its present event before the swap chain proxy pass reads the pre-encoded flag.
-  frame_generation::Use(fdw_reason, &shader_injection, &shader_injection.swap_chain_preencoded);
+  frame_generation::Use(fdw_reason, &shader_injection, &swap_chain_injection.swap_chain_preencoded);
   if (g_path != 0.f) {
-    renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
+    renodx::mods::swapchain::Use(fdw_reason, &swap_chain_injection);
   }
   renodx::utils::random::Use(fdw_reason);  // film grain
 

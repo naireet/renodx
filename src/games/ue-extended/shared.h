@@ -58,7 +58,6 @@
 #define OVERRIDE_BLACK_CLIP 1.f                                    // 0 - Off, 1 - 0.0001 nits
 #define PROCESSING_PATH     shader_injection.processing_path       // 0 hdr, 1 sdr // temp name
 #define SWAP_CHAIN_ENCODING shader_injection.processing_use_scrgb  // 0 HDR10, 1 scRGB
-#define SWAP_CHAIN_PREENCODED shader_injection.swap_chain_preencoded  // 1 when the backbuffer clone already holds the output encoding
 
 // Must be 32bit aligned
 // Should be 4x32
@@ -115,7 +114,6 @@ struct ShaderInjectData {
   float custom_slider_1;
   float custom_slider_2;
   float safe_limit_white_clip;
-  float swap_chain_preencoded;
 };
 
 #ifndef __cplusplus
@@ -126,6 +124,10 @@ cbuffer injected_buffer : register(b13, space50) {
 cbuffer injected_buffer : register(b13) {
 #endif
   ShaderInjectData shader_injection : packoffset(c0);
+#ifdef SWAP_CHAIN_INJECTION
+  // Appended after ShaderInjectData for the swap chain proxy pass only (see SwapChainInjectData in addon.cpp)
+  float swap_chain_preencoded : packoffset(c9.x);
+#endif
 }
 
 #if (__SHADER_TARGET_MAJOR >= 6)
