@@ -1,0 +1,239 @@
+/*
+ * Copyright (C) 2026 RenoDX contributors
+ * SPDX-License-Identifier: MIT
+ */
+
+#define ImTextureID ImU64
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include <embed/shaders.h>
+
+#include "../../mods/shader.hpp"
+#include "../../templates/settings.hpp"
+#include "../../utils/date.hpp"
+#include "../../utils/platform.hpp"
+#include "../../utils/resource.hpp"
+#include "../../utils/resource_upgrade.hpp"
+#include "../../utils/settings.hpp"
+#include "../../utils/swapchain.hpp"
+#include "./shared.h"
+
+namespace {
+
+renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+
+ShaderInjectData shader_injection;
+
+// The recomp presents HDR itself (present_hdr = true): an scRGB swapchain fed by its HDR output
+// pass, which is replaced here. With an SDR swapchain the composite stays vanilla.
+bool hdr_swapchain = false;
+
+constexpr float RECOMMENDED_EXPOSURE = 1.25f;
+constexpr float RECOMMENDED_SHADOWS = 55.f;
+constexpr float RECOMMENDED_CONTRAST = 50.f;
+constexpr float RECOMMENDED_SATURATION = 58.f;
+constexpr float RECOMMENDED_HIGHLIGHT_SATURATION = 52.f;
+
+void ApplyRecommendedLook() {
+  renodx::utils::settings::UpdateSettings({
+      {"ToneMapType", 1.f},
+      {"SceneGradeStrength", 100.f},
+      {"ColorGradeExposure", RECOMMENDED_EXPOSURE},
+      {"ColorGradeHighlights", 50.f},
+      {"ColorGradeShadows", RECOMMENDED_SHADOWS},
+      {"ColorGradeContrast", RECOMMENDED_CONTRAST},
+      {"ColorGradeSaturation", RECOMMENDED_SATURATION},
+      {"ColorGradeHighlightSaturation", RECOMMENDED_HIGHLIGHT_SATURATION},
+      {"ColorGradeBlowout", 0.f},
+      {"ColorGradeFlare", 0.f},
+  });
+}
+
+renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
+    {
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Recommended",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "Restores the recommended look (grading only; brightness levels are left alone).",
+            .on_change = &ApplyRecommendedLook,
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "The game is presenting SDR: start it with present_hdr = true (fm4_static_recomp.toml) and Windows HDR on.",
+            .section = "Status",
+            .tint = 0xFF5F5F,
+            .is_visible = []() { return !hdr_swapchain; },
+        },
+    },
+    // Recommended look defaults (look loop round 2): the vanilla grade reads dim and muted on an HDR
+    // display, so a little more exposure, shadow lift and colour.
+    renodx::templates::settings::CreateDefaultSettings({
+        {"ToneMapType", {.binding = &shader_injection.tone_map_type}},
+        {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
+        {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
+        {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
+        {"SceneGradeStrength", {.binding = &shader_injection.scene_grade_strength}},
+        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure, .default_value = RECOMMENDED_EXPOSURE}},
+        {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
+        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows, .default_value = RECOMMENDED_SHADOWS}},
+        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast, .default_value = RECOMMENDED_CONTRAST}},
+        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation, .default_value = RECOMMENDED_SATURATION}},
+        {"ColorGradeHighlightSaturation",
+         {.binding = &shader_injection.tone_map_highlight_saturation, .default_value = RECOMMENDED_HIGHLIGHT_SATURATION}},
+        {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout}},
+        {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
+    }),
+    {
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
+            .section = "About",
+        },
+    },
+});
+
+void OnPresetOff() {
+  renodx::utils::settings::UpdateSettings({
+      {"ToneMapType", 0.f},
+      {"SceneGradeStrength", 100.f},
+      {"ColorGradeExposure", 1.f},
+      {"ColorGradeHighlights", 50.f},
+      {"ColorGradeShadows", 50.f},
+      {"ColorGradeContrast", 50.f},
+      {"ColorGradeSaturation", 50.f},
+      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeBlowout", 0.f},
+      {"ColorGradeFlare", 0.f},
+  });
+}
+
+void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  const auto color_space = swapchain->get_color_space();
+  hdr_swapchain = color_space == reshade::api::color_space::extended_srgb_linear
+                  || color_space == reshade::api::color_space::hdr10_st2084;
+  shader_injection.hdr_output = hdr_swapchain ? 1.f : 0.f;
+  reshade::log::message(reshade::log::level::info,
+                        (std::string("fm4: swapchain color space ") + std::to_string(static_cast<uint32_t>(color_space))
+                         + (hdr_swapchain ? ", HDR output" : ", SDR output"))
+                            .c_str());
+}
+
+// The presenter's HDR stand-in (B8G8R8A8 at the swapchain's size, written through a UNORM view and
+// sampled through an sRGB one) would cut the composite's 10-bit HDR codes to 8 bits.
+std::vector<renodx::utils::resource::ResourceUpgradeInfo> resource_upgrade_infos = {
+    {
+        .old_format = reshade::api::format::b8g8r8a8_unorm,
+        .new_format = reshade::api::format::r16g16b16a16_float,
+        .dimensions = {
+            .width = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+            .height = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+        },
+        .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::shader_resource,
+    },
+    {
+        .old_format = reshade::api::format::b8g8r8a8_typeless,
+        .new_format = reshade::api::format::r16g16b16a16_float,
+        .dimensions = {
+            .width = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+            .height = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+        },
+        .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::shader_resource,
+    },
+};
+
+void OnInitDevice(reshade::api::device* device) {
+  const bool upgrades_set = renodx::utils::resource::upgrade::SetUpgradeInfos(device, resource_upgrade_infos);
+  reshade::log::message(upgrades_set ? reshade::log::level::info : reshade::log::level::error,
+                        upgrades_set ? "fm4: HDR stand-in upgrade armed." : "fm4: HDR stand-in upgrade not set.");
+}
+
+#ifndef NDEBUG
+// Debug builds only: <exe dir>\renodx-dev\fm4-override.ini (Key=value lines) is applied to the
+// live settings when it changes, so unattended captures can A/B settings without the overlay.
+void OnPresentDevOverride(
+    reshade::api::command_queue* queue,
+    reshade::api::swapchain* swapchain,
+    const reshade::api::rect* source_rect,
+    const reshade::api::rect* dest_rect,
+    uint32_t dirty_rect_count,
+    const reshade::api::rect* dirty_rects) {
+  static uint32_t frame = 0;
+  static std::filesystem::file_time_type applied_write_time;
+  if (++frame % 60 != 0) return;
+  const auto path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev" / "fm4-override.ini";
+  std::error_code error;
+  const auto write_time = std::filesystem::last_write_time(path, error);
+  if (error || write_time == applied_write_time) return;
+  applied_write_time = write_time;
+  std::ifstream file(path);
+  std::string line;
+  while (std::getline(file, line)) {
+    const auto separator = line.find('=');
+    if (separator == std::string::npos) continue;
+    const auto key = line.substr(0, separator);
+    const float value = std::strtof(line.c_str() + separator + 1, nullptr);
+    if (key == "DebugMode") {
+      shader_injection.debug_mode = value;
+    } else {
+      renodx::utils::settings::UpdateSetting(key, value);
+    }
+    reshade::log::message(reshade::log::level::info, ("fm4: dev override " + key + "=" + std::to_string(value)).c_str());
+  }
+}
+#endif
+
+}  // namespace
+
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
+extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX for Forza Motorsport 4 (PC static recomp)";
+
+BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
+  switch (fdw_reason) {
+    case DLL_PROCESS_ATTACH:
+      if (!reshade::register_addon(h_module)) return FALSE;
+
+      // Lets the presenter pass tell real injected values from an empty push constant range.
+      shader_injection.injection_valid = 1.f;
+
+      // Vulkan: the presenter's HDR output layout already has push constants; append after them.
+      renodx::mods::shader::allow_multiple_push_constants = true;
+      renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
+      break;
+    case DLL_PROCESS_DETACH:
+      reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+      reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+#ifndef NDEBUG
+      reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
+#endif
+      break;
+  }
+
+  renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
+  renodx::utils::resource::Use(fdw_reason);
+  renodx::utils::swapchain::Use(fdw_reason);
+  renodx::utils::resource::upgrade::Use(fdw_reason);
+  renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
+
+  // After the utilities: their init_device handlers create the per-device data SetUpgradeInfos fills.
+  if (fdw_reason == DLL_PROCESS_ATTACH) {
+    reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+    reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+#ifndef NDEBUG
+    reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+#endif
+  } else if (fdw_reason == DLL_PROCESS_DETACH) {
+    reshade::unregister_addon(h_module);
+  }
+
+  return TRUE;
+}

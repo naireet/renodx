@@ -1,0 +1,20 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/gh/clshortfuse/renodx/renodx-metadata-schema.json",
+  "id": "fm4",
+  "title": "Forza Motorsport 4 (PC static recomp)",
+  "status": "experimental",
+  "summary": "Forza Motorsport 4 running under i2kiselev/fm4-static-recomp 0.3.3 (ShiftGlue SDK Vulkan renderer). Shader hashes are tied to the recomp's runtime SPIR-V translation and its host passes.",
+  "deploy": {
+    "game_exe": "fm4_static_recomp.exe",
+    "process_name": "fm4_static_recomp.exe",
+    "api": "vulkan",
+    "architecture": [
+      "x64"
+    ],
+    "detection": {
+      "default_install_paths": [
+        "D:\\FM4-Recomp\\source\\out\\build\\win-amd64-release"
+      ]
+    }
+  }
+}
