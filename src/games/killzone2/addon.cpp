@@ -27,7 +27,8 @@
 
 namespace {
 
-renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+// No replaced RSX programs yet: they are added once their hashes are captured.
+renodx::mods::shader::CustomShaders custom_shaders = {};
 
 ShaderInjectData shader_injection;
 
