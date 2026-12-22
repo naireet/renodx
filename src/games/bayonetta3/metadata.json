@@ -1,0 +1,20 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/gh/clshortfuse/renodx/renodx-metadata-schema.json",
+  "id": "bayonetta3",
+  "title": "Bayonetta 3 (B3-Express recomp)",
+  "status": "experimental",
+  "summary": "Bayonetta 3 running under the LuvAbyss B3-Express ScarletNX static recomp (0.5.0, NVN on Vulkan). Shader hashes are tied to the recomp's runtime SPIR-V translation.",
+  "deploy": {
+    "game_exe": "Bayo3_120.exe",
+    "process_name": "Bayo3_120.exe",
+    "api": "vulkan",
+    "architecture": [
+      "x64"
+    ],
+    "detection": {
+      "default_install_paths": [
+        "D:\\Bayo3-Express\\Bayo3_120"
+      ]
+    }
+  }
+}
