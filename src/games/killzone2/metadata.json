@@ -1,0 +1,20 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/gh/clshortfuse/renodx/renodx-metadata-schema.json",
+  "id": "killzone2",
+  "title": "Killzone 2 (K2XPC PC recomp)",
+  "status": "experimental",
+  "summary": "Killzone 2 running under K2XPC 1.0.6 (dodoflump/K2XPC), a PS3 static recomp with its own Vulkan renderer. Shader hashes are tied to K2XPC's runtime RSX-to-SPIR-V translation.",
+  "deploy": {
+    "game_exe": "K2XPC.exe",
+    "process_name": "K2XPC.exe",
+    "api": "vulkan",
+    "architecture": [
+      "x64"
+    ],
+    "detection": {
+      "default_install_paths": [
+        "D:\\K2XPC"
+      ]
+    }
+  }
+}
