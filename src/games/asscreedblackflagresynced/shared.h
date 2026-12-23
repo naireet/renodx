@@ -7,6 +7,7 @@ struct ShaderInjectData {
   float tone_map_type;
 
   float graphics_white_nits;
+  float peak_white_nits;  // 0 = use the in-game peak
 
   float custom_local_exposure_strength;
   float custom_local_exposure_shoulder;
@@ -38,6 +39,7 @@ cbuffer shader_injection : register(b13, space50) {
 #define RENODX_TONE_MAP_TYPE shader_injection.tone_map_type
 
 #define RENODX_GRAPHICS_WHITE_NITS shader_injection.graphics_white_nits
+#define RENODX_PEAK_WHITE_NITS     shader_injection.peak_white_nits
 
 #define RENODX_LOCAL_EXPOSURE_STRENGTH shader_injection.custom_local_exposure_strength
 #define RENODX_LOCAL_EXPOSURE_SHOULDER shader_injection.custom_local_exposure_shoulder

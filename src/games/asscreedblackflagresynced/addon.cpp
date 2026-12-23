@@ -7,6 +7,7 @@
 
 #define DEBUG_LEVEL_0
 
+#include <algorithm>
 #include <atomic>
 
 #include <deps/imgui/imgui.h>
@@ -26,6 +27,7 @@ ShaderInjectData shader_injection;
 std::atomic_bool tone_map_lut_invalidated = false;
 std::atomic_bool ui_lut_invalidated = false;
 float applied_tone_map_type = 1.f;
+float applied_peak_white_nits = 0.f;
 float applied_ui_nits = 203.f;
 
 void SetToneMapLutInvalidated(bool invalidated) {
@@ -37,7 +39,8 @@ void SetUiLutInvalidated(bool invalidated) {
 }
 
 bool ToneMapLutValuesDirty() {
-  return shader_injection.tone_map_type != applied_tone_map_type;
+  return shader_injection.tone_map_type != applied_tone_map_type
+         || shader_injection.peak_white_nits != applied_peak_white_nits;
 }
 
 bool UiLutValuesDirty() {
@@ -54,6 +57,7 @@ void RefreshUiLutDirtyState() {
 
 void MarkToneMapLutApplied() {
   applied_tone_map_type = shader_injection.tone_map_type;
+  applied_peak_white_nits = shader_injection.peak_white_nits;
   RefreshToneMapLutDirtyState();
 }
 
@@ -64,6 +68,7 @@ void MarkUiLutApplied() {
 
 void InitializeAppliedValues() {
   applied_tone_map_type = shader_injection.tone_map_type;
+  applied_peak_white_nits = shader_injection.peak_white_nits;
   applied_ui_nits = shader_injection.graphics_white_nits;
 }
 
@@ -120,12 +125,12 @@ renodx::utils::settings::Settings settings = {
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = std::string("- Adjust game brightness using the in-game exposure setting\n"
-                             "- Adjust peak brightness using the in-game peak setting"),
+                             "- Peak brightness uses the in-game peak setting unless overridden below"),
         .section = "Tone Mapping",
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "Toggle in-game HDR setting or restart game to apply changes to Tone Mapper.",
+        .label = "Toggle in-game HDR setting or restart game to apply changes to Tone Mapper or Peak Brightness.",
         .section = "Tone Mapping",
         .tint = 0xFF0000,
         .is_visible = []() { return tone_map_lut_invalidated.load(std::memory_order_relaxed); },
@@ -140,6 +145,21 @@ renodx::utils::settings::Settings settings = {
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type. Toggle in-game HDR setting or restart game to take effect.",
         .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (Enhanced)"},
+        .on_change_value = &OnToneMapLutControlledSettingChanged,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "ToneMapPeakNits",
+        .binding = &shader_injection.peak_white_nits,
+        .default_value = 0.f,
+        .can_reset = false,
+        .label = "Peak Brightness",
+        .section = "Tone Mapping",
+        .tooltip = "Overrides the in-game peak brightness setting, in nits (100 minimum). Set to 0 to use the in-game setting."
+                   "\nToggle in-game HDR setting or restart game to take effect.",
+        .min = 0.f,
+        .max = 4000.f,
+        // The tone mappers need a peak above their shoulder start, even at high in-game exposure.
+        .parse = [](float value) { return value <= 0.f ? 0.f : std::max(value, 100.f); },
         .on_change_value = &OnToneMapLutControlledSettingChanged,
     },
     new renodx::utils::settings::Setting{
@@ -380,6 +400,7 @@ renodx::utils::settings::Settings settings = {
 void OnPresetOff() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 0.f},
+      {"ToneMapPeakNits", 0.f},
       {"ToneMapUINits", 203.f},
       {"LocalExposureStrength", 100.f},
       {"LocalExposureShoulder", 100.f},
