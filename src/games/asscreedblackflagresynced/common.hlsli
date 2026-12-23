@@ -3,6 +3,11 @@
 
 #include "./shared.h"
 
+// SDR output is normalized by the game's own value, so the override only applies to HDR.
+float GetDisplayPeakNits(float game_peak_nits, bool hdr_enabled) {
+  return (hdr_enabled && RENODX_PEAK_WHITE_NITS > 0.f) ? RENODX_PEAK_WHITE_NITS : game_peak_nits;
+}
+
 float ContrastAndFlare(float x, float contrast, float contrast_highlights, float contrast_shadows, float flare, float mid_gray = 0.18f) {
   if (contrast == 1.f && flare == 0.f && contrast_highlights == 1.f && contrast_shadows == 1.f) return x;
 

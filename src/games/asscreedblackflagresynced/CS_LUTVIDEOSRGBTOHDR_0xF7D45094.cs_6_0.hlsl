@@ -75,6 +75,8 @@ void main(
     uint3 SV_GroupID: SV_GroupID,
     uint3 SV_GroupThreadID: SV_GroupThreadID,
     uint SV_GroupIndex: SV_GroupIndex) {
+  const float display_peak_nits = GetDisplayPeakNits(cb0_space5_003w, cb0_space5_003x != 0);
+
   float _9;
   float _10;
   float _11;
@@ -726,7 +728,7 @@ void main(
         BuildToneMapLUTOutput(
             untonemapped_ap1,
             cb0_space5_003z,
-            cb0_space5_003w,
+            display_peak_nits,
             cb0_space5_003x != 0),
         1.f);
     return;
@@ -739,7 +741,7 @@ void main(
   switch ((int)(cb0_space5_003y)) {
     case 2: {
       _669 = abs(_662 * 0.009999999776482582f);
-      _671 = cb0_space5_003w * 0.009999999776482582f;
+      _671 = display_peak_nits * 0.009999999776482582f;
       _681 = ((_671 - cb0_space5_000y) * cb0_space5_000z) / cb0_space5_000x;
       _682 = _669 - cb0_space5_000y;
       _685 = (cb0_space5_000y > 9.999999747378752e-06f);
@@ -768,7 +770,7 @@ void main(
       break;
     }
     case 3: {
-      _791 = abs(cb0_space5_003w);
+      _791 = abs(display_peak_nits);
       _800 = log2(abs(cb0_space5_002x));
       _803 = cb0_space5_002w * cb0_space5_002z;
       _805 = exp2(_803 * _800);
@@ -781,15 +783,15 @@ void main(
       _823 = exp2(log2(abs(_662 / _791)) * cb0_space5_002z);
       _835 = exp2(log2(abs(_663 / _791)) * cb0_space5_002z);
       _847 = exp2(log2(abs(_664 / _791)) * cb0_space5_002z);
-      _1001 = (cb0_space5_003w * (_823 / (((pow(_823, cb0_space5_002w))*_815) + _820)));
-      _1002 = (cb0_space5_003w * (_835 / (((pow(_835, cb0_space5_002w))*_815) + _820)));
-      _1003 = (cb0_space5_003w * (_847 / (((pow(_847, cb0_space5_002w))*_815) + _820)));
+      _1001 = (display_peak_nits * (_823 / (((pow(_823, cb0_space5_002w))*_815) + _820)));
+      _1002 = (display_peak_nits * (_835 / (((pow(_835, cb0_space5_002w))*_815) + _820)));
+      _1003 = (display_peak_nits * (_847 / (((pow(_847, cb0_space5_002w))*_815) + _820)));
       break;
     }
     case 4: {
-      _1001 = (_662 / ((_662 / cb0_space5_003w) + 1.0f));
-      _1002 = (_663 / ((_663 / cb0_space5_003w) + 1.0f));
-      _1003 = (_664 / ((_664 / cb0_space5_003w) + 1.0f));
+      _1001 = (_662 / ((_662 / display_peak_nits) + 1.0f));
+      _1002 = (_663 / ((_663 / display_peak_nits) + 1.0f));
+      _1003 = (_664 / ((_664 / display_peak_nits) + 1.0f));
       break;
     }
     case 5: {
@@ -799,14 +801,14 @@ void main(
       break;
     }
     case 6: {
-      _1001 = min(_662, cb0_space5_003w);
-      _1002 = min(_663, cb0_space5_003w);
-      _1003 = min(_664, cb0_space5_003w);
+      _1001 = min(_662, display_peak_nits);
+      _1002 = min(_663, display_peak_nits);
+      _1003 = min(_664, display_peak_nits);
       break;
     }
     case 1: {
       _873 = abs(_662 * 0.009999999776482582f);
-      _875 = cb0_space5_003w * 0.009999999776482582f;
+      _875 = display_peak_nits * 0.009999999776482582f;
       _885 = ((_875 - cb0_space5_000y) * cb0_space5_000z) / cb0_space5_000x;
       _886 = _873 - cb0_space5_000y;
       _889 = (cb0_space5_000y > 9.999999747378752e-06f);
@@ -849,9 +851,9 @@ void main(
     _1098 = exp2(log2(((_1033 * 18.8515625f) + 0.8359375f) / ((_1033 * 18.6875f) + 1.0f)) * 78.84375f);
     _1099 = exp2(log2(((_1046 * 18.8515625f) + 0.8359375f) / ((_1046 * 18.6875f) + 1.0f)) * 78.84375f);
   } else {
-    _1069 = saturate(mad(_1003, -0.08325883746147156f, mad(_1002, -0.6217920184135437f, (_1001 * 1.7050509452819824f))) / cb0_space5_003w);
-    _1070 = saturate(mad(_1003, -0.010548345744609833f, mad(_1002, 1.1408041715621948f, (_1001 * -0.13025641441345215f))) / cb0_space5_003w);
-    _1071 = saturate(mad(_1003, 1.1529725790023804f, mad(_1002, -0.12896890938282013f, (_1001 * -0.024003375321626663f))) / cb0_space5_003w);
+    _1069 = saturate(mad(_1003, -0.08325883746147156f, mad(_1002, -0.6217920184135437f, (_1001 * 1.7050509452819824f))) / display_peak_nits);
+    _1070 = saturate(mad(_1003, -0.010548345744609833f, mad(_1002, 1.1408041715621948f, (_1001 * -0.13025641441345215f))) / display_peak_nits);
+    _1071 = saturate(mad(_1003, 1.1529725790023804f, mad(_1002, -0.12896890938282013f, (_1001 * -0.024003375321626663f))) / display_peak_nits);
     _1097 = select((_1069 <= 0.0031308000907301903f), (_1069 * 12.920000076293945f), (((pow(_1069, 0.4166666567325592f)) * 1.0549999475479126f) + -0.054999999701976776f));
     _1098 = select((_1070 <= 0.0031308000907301903f), (_1070 * 12.920000076293945f), (((pow(_1070, 0.4166666567325592f)) * 1.0549999475479126f) + -0.054999999701976776f));
     _1099 = select((_1071 <= 0.0031308000907301903f), (_1071 * 12.920000076293945f), (((pow(_1071, 0.4166666567325592f)) * 1.0549999475479126f) + -0.054999999701976776f));
