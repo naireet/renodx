@@ -33,25 +33,36 @@ renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 ShaderInjectData shader_injection;
 
 // The recomp presents HDR itself (present_hdr = true): an scRGB swapchain fed by its HDR output
-// pass, which is replaced here. With an SDR swapchain the composite stays vanilla.
+// pass, which is replaced here. With an SDR swapchain the composites stay vanilla.
 bool hdr_swapchain = false;
 
-constexpr float RECOMMENDED_EXPOSURE = 1.25f;
-constexpr float RECOMMENDED_SHADOWS = 55.f;
-constexpr float RECOMMENDED_CONTRAST = 50.f;
-constexpr float RECOMMENDED_SATURATION = 58.f;
-constexpr float RECOMMENDED_HIGHLIGHT_SATURATION = 52.f;
-
+// Neutral: the SDR range is the game's own grade.
 void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
-      {"SceneGradeStrength", 100.f},
-      {"ColorGradeExposure", RECOMMENDED_EXPOSURE},
+      {"HighlightRange", 100.f},
+      {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
-      {"ColorGradeShadows", RECOMMENDED_SHADOWS},
-      {"ColorGradeContrast", RECOMMENDED_CONTRAST},
-      {"ColorGradeSaturation", RECOMMENDED_SATURATION},
-      {"ColorGradeHighlightSaturation", RECOMMENDED_HIGHLIGHT_SATURATION},
+      {"ColorGradeShadows", 50.f},
+      {"ColorGradeContrast", 50.f},
+      {"ColorGradeSaturation", 50.f},
+      {"ColorGradeHighlightSaturation", 50.f},
+      {"ColorGradeBlowout", 0.f},
+      {"ColorGradeFlare", 0.f},
+  });
+}
+
+// The default look of the add-on's first version (for 0.3.3): brighter midtones and more colour.
+void ApplyBrighterLook() {
+  renodx::utils::settings::UpdateSettings({
+      {"ToneMapType", 1.f},
+      {"HighlightRange", 100.f},
+      {"ColorGradeExposure", 1.25f},
+      {"ColorGradeHighlights", 50.f},
+      {"ColorGradeShadows", 55.f},
+      {"ColorGradeContrast", 50.f},
+      {"ColorGradeSaturation", 58.f},
+      {"ColorGradeHighlightSaturation", 52.f},
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
   });
@@ -64,8 +75,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .label = "Recommended",
             .section = "Options",
             .group = "button-line-0",
-            .tooltip = "Restores the recommended look (grading only; brightness levels are left alone).",
+            .tooltip = "The original's midtones and colour with real highlights (brightness levels are left alone).",
             .on_change = &ApplyRecommendedLook,
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Brighter",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "The look of this add-on's first version: brighter midtones and more colour than the original.",
+            .on_change = &ApplyBrighterLook,
         },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -75,25 +94,31 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .is_visible = []() { return !hdr_swapchain; },
         },
     },
-    // Recommended look defaults (look loop round 2): the vanilla grade reads dim and muted on an HDR
-    // display, so a little more exposure, shadow lift and colour.
     renodx::templates::settings::CreateDefaultSettings({
         {"ToneMapType", {.binding = &shader_injection.tone_map_type}},
         {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
         {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
         {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
-        {"SceneGradeStrength", {.binding = &shader_injection.scene_grade_strength}},
-        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure, .default_value = RECOMMENDED_EXPOSURE}},
+        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure}},
         {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
-        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows, .default_value = RECOMMENDED_SHADOWS}},
-        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast, .default_value = RECOMMENDED_CONTRAST}},
-        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation, .default_value = RECOMMENDED_SATURATION}},
-        {"ColorGradeHighlightSaturation",
-         {.binding = &shader_injection.tone_map_highlight_saturation, .default_value = RECOMMENDED_HIGHLIGHT_SATURATION}},
+        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows}},
+        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast}},
+        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation}},
+        {"ColorGradeHighlightSaturation", {.binding = &shader_injection.tone_map_highlight_saturation}},
         {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout}},
         {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
     }),
     {
+        new renodx::utils::settings::Setting{
+            .key = "HighlightRange",
+            .binding = &shader_injection.highlight_range,
+            .default_value = 100.f,
+            .label = "Highlight Range",
+            .section = "Color Grading",
+            .tooltip = "How much of the light the game clips at SDR white is restored. 0 keeps the SDR range.",
+            .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+            .parse = [](float value) { return value * 0.01f; },
+        },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
@@ -105,7 +130,7 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
 void OnPresetOff() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 0.f},
-      {"SceneGradeStrength", 100.f},
+      {"HighlightRange", 100.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
       {"ColorGradeShadows", 50.f},
@@ -129,7 +154,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 }
 
 // The presenter's HDR stand-in (B8G8R8A8 at the swapchain's size, written through a UNORM view and
-// sampled through an sRGB one) would cut the composite's 10-bit HDR codes to 8 bits.
+// sampled through an sRGB one) would cut the composites' 10-bit HDR codes to 8 bits.
 std::vector<renodx::utils::resource::ResourceUpgradeInfo> resource_upgrade_infos = {
     {
         .old_format = reshade::api::format::b8g8r8a8_unorm,
@@ -157,9 +182,8 @@ void OnInitDevice(reshade::api::device* device) {
                         upgrades_set ? "fm4: HDR stand-in upgrade armed." : "fm4: HDR stand-in upgrade not set.");
 }
 
-#ifndef NDEBUG
-// Debug builds only: <exe dir>\renodx-dev\fm4-override.ini (Key=value lines) is applied to the
-// live settings when it changes, so unattended captures can A/B settings without the overlay.
+// Test aid: with a <exe dir>\renodx-dev folder present at launch, fm4-override.ini in it (Key=value
+// lines) is applied to the live settings when it changes, so unattended captures can compare settings.
 void OnPresentDevOverride(
     reshade::api::command_queue* queue,
     reshade::api::swapchain* swapchain,
@@ -182,15 +206,10 @@ void OnPresentDevOverride(
     if (separator == std::string::npos) continue;
     const auto key = line.substr(0, separator);
     const float value = std::strtof(line.c_str() + separator + 1, nullptr);
-    if (key == "DebugMode") {
-      shader_injection.debug_mode = value;
-    } else {
-      renodx::utils::settings::UpdateSetting(key, value);
-    }
+    renodx::utils::settings::UpdateSetting(key, value);
     reshade::log::message(reshade::log::level::info, ("fm4: dev override " + key + "=" + std::to_string(value)).c_str());
   }
 }
-#endif
 
 }  // namespace
 
@@ -212,9 +231,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-#ifndef NDEBUG
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
-#endif
       break;
   }
 
@@ -228,9 +245,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-#ifndef NDEBUG
-    reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
-#endif
+    std::error_code error;
+    if (std::filesystem::is_directory(renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev", error)) {
+      reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+    }
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     reshade::unregister_addon(h_module);
   }

@@ -3,7 +3,7 @@
   "id": "fm4",
   "title": "Forza Motorsport 4 (PC static recomp)",
   "status": "experimental",
-  "summary": "Forza Motorsport 4 running under i2kiselev/fm4-static-recomp 0.3.3 (ShiftGlue SDK Vulkan renderer). Shader hashes are tied to the recomp's runtime SPIR-V translation and its host passes.",
+  "summary": "Forza Motorsport 4 running under i2kiselev/fm4-static-recomp 0.4.0 (ShiftGlue SDK Vulkan renderer). Shader hashes are tied to the recomp's runtime SPIR-V translation and its host passes.",
   "deploy": {
     "game_exe": "fm4_static_recomp.exe",
     "process_name": "fm4_static_recomp.exe",
