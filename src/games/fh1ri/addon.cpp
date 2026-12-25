@@ -200,9 +200,8 @@ void OnInitDevice(reshade::api::device* device) {
                         upgrades_set ? "fh1ri: HDR stand-in upgrade armed." : "fh1ri: HDR stand-in upgrade not set.");
 }
 
-#ifndef NDEBUG
-// Debug builds only: <exe dir>\renodx-dev\fh1ri-override.ini (Key=value lines) is applied to the
-// live settings when it changes, so unattended captures can A/B settings without the overlay.
+// Test aid: with a <exe dir>\renodx-dev folder present at launch, fh1ri-override.ini in it (Key=value
+// lines) is applied to the live settings when it changes, so unattended captures can compare settings.
 void OnPresentDevOverride(
     reshade::api::command_queue* queue,
     reshade::api::swapchain* swapchain,
@@ -229,7 +228,6 @@ void OnPresentDevOverride(
     reshade::log::message(reshade::log::level::info, ("fh1ri: dev override " + key + "=" + std::to_string(value)).c_str());
   }
 }
-#endif
 
 }  // namespace
 
@@ -251,9 +249,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-#ifndef NDEBUG
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
-#endif
       break;
   }
 
@@ -267,9 +263,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
-#ifndef NDEBUG
-    reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
-#endif
+    std::error_code error;
+    if (std::filesystem::is_directory(renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev", error)) {
+      reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+    }
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     reshade::unregister_addon(h_module);
   }
