@@ -20,7 +20,8 @@ SDR white from before the game's tone map instead.
    in alpha; DLSS drops alpha, so here the add-on tracks per frame whether the scene is encoded.
 3. **Swap gamma** (`swap_gamma_0x0D4A3B76`) and **HUD mask** (`hud_mask_0xE604A6D1`), the recomp's
    host compute passes: the first is replaced on frames with an encoded scene, the second on frames
-   without one, so movies and 2D screens show as SDR.
+   without one, so movies and 2D screens show as SDR. A full-screen movie (main menu, cutscenes) is drawn
+   over a composited scene, so a movie decode within the last second also counts as no scene.
 4. **HDR output** (`hdr_output_0x4EFBC028`): decodes the scene, applies the grading sliders and rolls
    off to Peak Brightness. The HUD and host menus stay SDR at UI Brightness. The presenter's 8-bit
    stand-in image is upgraded to RGBA16F so the 10-bit codes reach it.
@@ -37,10 +38,21 @@ The defaults are neutral: up to about half of SDR white the picture is the game'
 saturation and no raised blacks; only the clipped highlights change. Contrast and Flare (deeper
 shadows) are there to taste.
 
+## Known limits
+
+- The composites' hashes belong to a 2x scene raster (4K output with DLSS Quality). Another DLSS mode or
+  resolution can translate them differently; the game then shows plain SDR at UI Brightness.
+- Not replaced, shown as SDR: the vignette-only composite and the photo mode ones (never seen in a
+  capture; the generator knows them).
+- The brightest value the encoding holds is about 15x Game Brightness (1770 nits at 200 / peak 2300).
+- The recomp's calibration patterns and SDR / HDR compare split are gone.
+
 ## Recapturing hashes
 
 1. Start the game with `--dump_shaders=<dir>` and wait for the title screen: the shader warm-up
-   writes every translation the shader cache knows. The CRC32 of a file is its ReShade hash.
+   writes every translation the shader cache knows. The CRC32 of a file is its ReShade hash. The scene and
+   the UI have separate translators that write the same file names, so UI shaders are overwritten; the
+   composites are scene shaders.
 2. Delete `composite_*.glsl` and run `python tools/gen_composites.py <dir>`. It finds the composites by
    microcode hash, which doesn't change with the recomp.
 3. Host passes, offline: look for `HdrOutputConstants` in `rexruntime.dll` and `HdrHudMaskConstants` in

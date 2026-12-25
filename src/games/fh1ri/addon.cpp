@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <system_error>
@@ -47,13 +48,17 @@ constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x4EFBC028u;
 
-// The main menu draws a full-screen SDR movie over the composited scene: the guest's YCbCr decode
-// (both translations), then its UI image shader, which the HUD uses as well.
+// Full-screen SDR movies (main menu, cutscenes) are drawn over the composited scene. The guest's YCbCr
+// decode runs for every new movie frame; these are its two translations.
 constexpr uint32_t MOVIE_DECODE_HASHES[] = {0x85ACCA9Eu, 0x8ED3C2A1u};
-constexpr uint32_t UI_IMAGE_HASH = 0x5C76DF23u;
 constexpr auto MOVIE_TIMEOUT = std::chrono::seconds(1);
 std::atomic<std::chrono::steady_clock::time_point> last_movie_decode = std::chrono::steady_clock::time_point{};
 
+// Passes seen since the last test log line (OnPresentDevOverride).
+std::atomic_uint32_t composite_count = 0;
+std::atomic_uint32_t movie_decode_count = 0;
+std::atomic_uint32_t encoded_frame_count = 0;
+std::atomic_uint32_t sdr_frame_count = 0;
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
   for (auto& [hash, shader] : shaders) {
@@ -62,7 +67,13 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         break;
       case SWAP_GAMMA_HASH:
         shader.on_replace = [](reshade::api::command_list*) {
-          scene_encoded = composite_drawn.exchange(false);
+          const bool movie = std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT;
+          scene_encoded = composite_drawn.exchange(false) && !movie;
+          if (scene_encoded) {
+            ++encoded_frame_count;
+          } else {
+            ++sdr_frame_count;
+          }
           return scene_encoded.load();
         };
         break;
@@ -70,27 +81,25 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         shader.on_replace = [](reshade::api::command_list*) { return hdr_swapchain && !scene_encoded; };
         break;
       default:
-        shader.on_drawn = [](reshade::api::command_list*) { composite_drawn = hdr_swapchain; };
+        shader.on_drawn = [](reshade::api::command_list*) {
+          composite_drawn = hdr_swapchain;
+          ++composite_count;
+        };
         break;
     }
   }
 
   // Watched only, never replaced.
-  const auto watch = [&shaders](uint32_t hash, void (*on_drawn)(reshade::api::command_list*)) {
+  for (const auto hash : MOVIE_DECODE_HASHES) {
     shaders[hash] = {
         .crc32 = hash,
         .on_replace = [](reshade::api::command_list*) { return false; },
-        .on_drawn = on_drawn,
+        .on_drawn = [](reshade::api::command_list*) {
+          last_movie_decode = std::chrono::steady_clock::now();
+          ++movie_decode_count;
+        },
     };
-  };
-  for (const auto hash : MOVIE_DECODE_HASHES) {
-    watch(hash, [](reshade::api::command_list*) { last_movie_decode = std::chrono::steady_clock::now(); });
   }
-  watch(UI_IMAGE_HASH, [](reshade::api::command_list*) {
-    if (composite_drawn && std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT) {
-      composite_drawn = false;
-    }
-  });
   return shaders;
 }
 
@@ -237,6 +246,14 @@ void OnPresentDevOverride(
   static uint32_t frame = 0;
   static std::filesystem::file_time_type applied_write_time;
   if (++frame % 60 != 0) return;
+  if (frame % 600 == 0) {
+    reshade::log::message(
+        reshade::log::level::info,
+        std::format("fh1ri: composites {}, movie decodes {}, encoded frames {}, SDR frames {}",
+                    composite_count.exchange(0), movie_decode_count.exchange(0),
+                    encoded_frame_count.exchange(0), sdr_frame_count.exchange(0))
+            .c_str());
+  }
   const auto path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev" / "fh1ri-override.ini";
   std::error_code error;
   const auto write_time = std::filesystem::last_write_time(path, error);
