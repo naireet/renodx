@@ -23,17 +23,16 @@ recompilation of Bayonetta 3 v1.2.0 with an NVN renderer on Vulkan (tested on 0.
 
 - `SNX_VK_GPL=0` in the environment. With Vulkan graphics pipeline libraries on, ReShade sees no
   shader code and nothing is replaced.
-- ReShade 6.x with add-on support as a Vulkan layer, with `Bayo3_120.exe` in `ReShadeApps.ini`.
-- With `upscaler=0`, set `fsr=0`: FSR 1 runs after the tonemap on an 8-bit image.
+- ReShade 6.x with add-on support as a Vulkan layer and a `ReShade.ini` beside `Bayo3_120.exe`
+  (ReShade 6.9 loads for any Vulkan app that has one; no `ReShadeApps.ini` entry was needed).
+- With `upscaler=0`, set `fsr=0`: FSR 1 runs after the tonemap on an 8-bit image (untested).
 - Frame generation (`frame_generation` above 0, Streamline) is untested with this mod.
 
 ## Settings
 
 - Peak, game and UI brightness are the usual RenoDX settings (`[renodx-preset1]` in `ReShade.ini`).
-- **Recommended** (Options) restores the recommended look. It only touches grading keys.
-- **Tone Mapper: Vanilla** keeps the game's curve, grain, vignette and LUT at SDR range.
-  **Preset Off** also resets grading. **Output Mode: SDR** holds the peak at game brightness for a
-  quick A/B (the swapchain stays HDR10).
+- **Tone Mapper: Vanilla** keeps the game's SDR curve (Preset Off sets it). **Output Mode: SDR**
+  holds the peak at game brightness for a quick A/B (the swapchain stays HDR10).
 
 ## Build and verify
 
