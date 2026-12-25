@@ -1,0 +1,20 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/gh/clshortfuse/renodx/renodx-metadata-schema.json",
+  "id": "bayonetta2",
+  "title": "Bayonetta 2 (B2recomp)",
+  "status": "experimental",
+  "summary": "Bayonetta 2 running under the K0NL B2recomp static recomp (0.3.5, NVN on Vulkan). Shader hashes are tied to the recomp's runtime SPIR-V translation.",
+  "deploy": {
+    "game_exe": "game_native.exe",
+    "process_name": "game_native.exe",
+    "api": "vulkan",
+    "architecture": [
+      "x64"
+    ],
+    "detection": {
+      "default_install_paths": [
+        "D:\\Bayo2-Recomp\\B2recomp\\build"
+      ]
+    }
+  }
+}
