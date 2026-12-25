@@ -3,15 +3,7 @@
 // written into the sRGB display target. Ported from the recompiled guest shader with its
 // interface mirrored (bindings, AuxData push block, per-vertex barycentric attribute).
 
-#define PUSH_CONSTANTS_OFFSET 128
-#define PUSH_CONSTANTS_PREFIX                                   \
-  float4 xy_offset_scale;                                       \
-  uint4 ud_regs[4];                                             \
-  uint4 buf_offsets0;                                           \
-  uint4 buf_offsets1;                                           \
-  uint2 buf_offsets2;                                           \
-  uint motion_param;                                            \
-  uint scene_size;
+#include "./guest_push_constants.hlsli"
 #include "./composite.hlsli"
 
 [[vk::binding(0, 0)]]

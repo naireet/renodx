@@ -3,15 +3,7 @@
 // speculars at 1.0 before the composite ever sees them. Vanilla keeps the clamp; otherwise only
 // negatives and the float16 range are clamped so highlights reach the RenoDX tonemapper.
 
-#define PUSH_CONSTANTS_OFFSET 128
-#define PUSH_CONSTANTS_PREFIX                                   \
-  float4 xy_offset_scale;                                       \
-  uint4 ud_regs[4];                                             \
-  uint4 buf_offsets0;                                           \
-  uint4 buf_offsets1;                                           \
-  uint2 buf_offsets2;                                           \
-  uint motion_param;                                            \
-  uint scene_size;
+#include "./guest_push_constants.hlsli"
 #include "./shared.h"
 
 [[vk::binding(0, 0)]]

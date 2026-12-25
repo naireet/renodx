@@ -9,9 +9,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 
 #include <deps/imgui/imgui.h>
@@ -27,6 +29,7 @@
 #include "../../mods/swapchain.hpp"
 #include "../../templates/settings.hpp"
 #include "../../utils/date.hpp"
+#include "../../utils/hash.hpp"
 #include "../../utils/minhook.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
@@ -34,7 +37,54 @@
 
 namespace {
 
-renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+renodx::mods::shader::CustomShaders custom_shaders;
+
+// Replacements for the game's own (guest) shaders by the guest shader ID, which the recomp's shader
+// recompiler writes into every module as an OpString. The ID comes from the game's binary, so it
+// survives recomp updates, while the CRC32 of the translated SPIR-V changes with nearly all of them.
+std::unordered_map<uint32_t, std::span<const uint8_t>> guest_shaders;
+
+// Swaps the guest shader before RenoDX sees the pipeline. RenoDX then tracks the replacement under
+// the replacement's own CRC32, so this must be registered before the RenoDX modules' handlers.
+bool OnCreatePipeline(
+    reshade::api::device* device,
+    reshade::api::pipeline_layout layout,
+    uint32_t subobject_count,
+    const reshade::api::pipeline_subobject* subobjects) {
+  constexpr uint32_t SPIRV_MAGIC = 0x07230203;
+  constexpr uint32_t OP_STRING = 7;
+  constexpr uint32_t OP_TYPE_VOID = 19;
+  bool replaced = false;
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
+    auto* desc = static_cast<reshade::api::shader_desc*>(subobject.data);
+    const std::span words(static_cast<const uint32_t*>(desc->code), desc->code_size / sizeof(uint32_t));
+    if (words.size() < 6 || words[0] != SPIRV_MAGIC) continue;
+
+    for (size_t position = 5; position < words.size();) {
+      const uint32_t opcode = words[position] & 0xFFFFu;
+      const uint32_t word_count = words[position] >> 16u;
+      if (word_count == 0 || opcode == OP_TYPE_VOID) break;
+      if (opcode == OP_STRING && word_count > 2) {
+        const std::string_view text(reinterpret_cast<const char*>(&words[position + 2]));
+        const auto shader = (text.starts_with("0x"))
+                                ? guest_shaders.find(static_cast<uint32_t>(std::strtoul(text.data(), nullptr, 16)))
+                                : guest_shaders.end();
+        if (shader != guest_shaders.end()) {
+          reshade::log::message(
+              reshade::log::level::info, ("driveclub: replacing guest shader " + std::string(text)).c_str());
+          desc->code = shader->second.data();
+          desc->code_size = shader->second.size();
+          desc->entry_point = "main";
+          replaced = true;
+          break;
+        }
+      }
+      position += word_count;
+    }
+  }
+  return replaced;
+}
 
 ShaderInjectData shader_injection;
 
@@ -497,6 +547,18 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
 
       reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+
+      for (const auto& [hash, shader] : renodx::mods::shader::CustomShaders{__ALL_CUSTOM_SHADERS}) {
+        if (hash == 0x2F15053C || hash == 0xB0DFAA64) {  // The recomp's present and HDR output passes.
+          custom_shaders.emplace(hash, shader);
+          continue;
+        }
+        guest_shaders.emplace(hash, shader.code);
+        const uint32_t replacement_hash = renodx::utils::hash::ComputeCRC32(shader.code.data(), shader.code.size());
+        custom_shaders.emplace(
+            replacement_hash, renodx::mods::shader::CreateCustomShader(replacement_hash, shader.code));
+      }
+      reshade::register_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
 #ifndef NDEBUG
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
@@ -504,6 +566,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     }
     case DLL_PROCESS_DETACH:
       if (hdr_output_enabled) {
+        reshade::unregister_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
         reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
 #ifndef NDEBUG
         reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);

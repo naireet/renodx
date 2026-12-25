@@ -3,7 +3,7 @@
   "id": "driveclub",
   "title": "DRIVECLUB (PC recomp)",
   "status": "experimental",
-  "summary": "DRIVECLUB running under the OverkillLabs3 driveclub-recomp (0.4.2). Shader hashes are tied to the recomp's runtime SPIR-V translation and host passes.",
+  "summary": "DRIVECLUB running under the OverkillLabs3 driveclub-recomp (0.5.1). Shader hashes are tied to the recomp's runtime SPIR-V translation and host passes.",
   "deploy": {
     "game_exe": "DriveClubGame.exe",
     "process_name": "DriveClubGame.exe",

@@ -1,22 +1,24 @@
 # RenoDX: DRIVECLUB (PC recomp)
 
 Experimental HDR mod for the [driveclub-recomp](https://github.com/OverkillLabs3/driveclub-recomp)
-(tested on 0.4.2, Vulkan, `runtime\DriveClubGame.exe`).
+0.5.1 (Vulkan, `runtime\DriveClubGame.exe`). Recomp 0.4.x needs the previous add-on: 0.5.0 renamed the
+recomp's environment variables and DLSS interface and changed its shaders.
 
 ## How it works
 
-- The game renders its scene in linear HDR (`R11G11B10F`, render resolution). A copy pass
-  (`0x6BD7AA38`) then clamps it to [0, 1] into the buffer that DLSS/TAA and the final composite read,
-  because the console's target was UNORM. That clamp flattened skies, sun and speculars at SDR white.
-  The mod keeps the clamp only with Tone Mapper set to Vanilla.
+- The game renders its scene in linear HDR (`R11G11B10F`, render resolution). In 0.4.2 a copy pass
+  clamped it to [0, 1] before DLSS and the final composite. That pass hasn't been seen in 0.5.1, but its
+  replacement is still included and keeps the clamp only with Tone Mapper set to Vanilla.
 - The game's final composite adds bloom and exposure and applies a 32³ LUT that also acts as its
   tonemapper. It writes linear light into the sRGB display buffer, and then the UI is drawn on top.
-  There are two variants: `0xC1BE3894` in races (with heat haze, motion blur and far blur) and
-  `0x6A5A6E54` in the front end. Both are replaced and share `composite.hlsli`. The LUT is sampled
-  through a max-channel (Neutwo) compression and expanded back, then display-mapped to the peak
-  brightness setting. The display buffer and the recomp's presenter frame are upgraded to `RGBA16F`.
+  It has eight variants, every combination of heat haze, motion blur and an overlay. Which one runs
+  changes with the event, weather and time of day, so all are replaced (`final_race.hlsli`,
+  `composite.hlsli`). A variant that isn't replaced shows the plain SDR picture. Everything the
+  original could show (0 to 1) goes through the LUT unchanged. Brighter pixels enter it scaled to its
+  edge by one gain, which is undone afterwards, with half of the original's drift towards white. The
+  result rolls off to the peak brightness setting from paper white up. The display buffer and the recomp's presenter frame are upgraded to `RGBA16F`.
 - The recomp's present pass (`0x2F15053C`) passes linear light through. Its HDR output pass
-  (`0x4B878762`, `hdr_output.frag`, which normally inverse-tonemaps the SDR frame) is replaced with a
+  (`0xB0DFAA64`, `hdr_output.frag`, which normally inverse-tonemaps the SDR frame) is replaced with a
   fixed 2.2 gamma correction, the recomp's own paper white scale and a Rec.2020 PQ encode. The
   swapchain is the recomp's own HDR10 swapchain; RenoDX does not modify it.
 - Host passes get no RenoDX constant injection (push-descriptor layouts). The add-on therefore reads
@@ -24,14 +26,35 @@ Experimental HDR mod for the [driveclub-recomp](https://github.com/OverkillLabs3
   against it. That way scene white lands at Game Brightness, and the HUD stays at the recomp's
   paper white.
 - The recomp creates DLSS in SDR mode for scaled presets even though its input is the linear HDR
-  scene, which clips highlights. The mod hooks `BbDlssGetApi()->CreateFeature` in
+  scene, which clips highlights. The mod hooks `DcDlssGetApi()->CreateFeature` in
   `driveclub_dlss.dll` and sets `hdr = 1` (DLSS `IsHDR` with auto exposure). The game log then shows
   `DLSS ... HDR input`.
+- DLSS Frame Generation (launcher, Frame generation, DLSS 2x to 4x) runs on the presenter's frames
+  after the UI is drawn and before the HDR output pass, which then converts the generated frames too.
+  The recomp describes those frames to NGX as 8-bit SDR. The mod corrects the format in the bridge's
+  `FrameGenCreate`/`FrameGenEvaluate` and sets `DLSSG.ColorBuffersHDR`. This part is not tested in the
+  game yet. FSR 3.1 Frame Generation and the MFG Unlocker modes (Streamline) are not handled.
 
-Shader hashes are CRC32s of the recomp's translated SPIR-V (guest shaders) and of its embedded host
-SPIR-V. A recomp update that changes its shader recompiler or host shaders can change them. Host pass
-hashes can be found offline by scanning `DriveClubGame.exe` for the embedded SPIR-V module. To
-recapture guest hashes, follow the Automation recipe below, then use DevKit:
+The recomp's own passes are matched by the CRC32 of their SPIR-V, which a recomp update can change. Find
+them offline by scanning `DriveClubGame.exe` for the embedded module. The game's shaders are matched by
+the guest shader ID instead, an `OpString` in the translated SPIR-V that stays the same across recomp
+versions, and their files are named by it. Their inputs can still change: 0.5.0 dropped per-vertex
+barycentrics, and 0.5.1 grew the push constant range from 128 to 144 bytes
+(`guest_push_constants.hlsli`).
+
+| Final composite | Guest ID | Seen running in 0.5.1 |
+|---|---|---|
+| No extra effects | `0xEB15E997` | no |
+| Overlay | `0x8DA23E5F` | yes |
+| Motion blur | `0x897E7F5F` | no |
+| Motion blur, overlay | `0xCF007151` | no |
+| Heat haze | `0x5F715FAE` | yes |
+| Heat haze, overlay | `0x4C3EF398` | yes |
+| Heat haze, motion blur | `0x3A2D0397` | no |
+| Heat haze, motion blur, overlay | `0x4443BE6B` | no |
+
+The five unseen ones are ported from the 0.4.2 shaders. `ReShade.log` lists each replaced variant as
+`driveclub: replacing guest shader <ID>`. To find the passes from scratch, use DevKit:
 
 - The composite is the first draw into the display buffer (`RGBA8` at output size, `RGBA16F` once
   upgraded). It reads the post-DLSS scene and a 3D LUT, and ends with the LUT lerp and a `.bgr` write.
@@ -66,6 +89,9 @@ recapture guest hashes, follow the Automation recipe below, then use DevKit:
 - **Highlight Boost** (off by default) is not in the original game: it lifts near-white areas into
   HDR range.
 
+- `CompareRows=1` in `[renodx-preset1]` (not in the menu) draws every other row as the original game, so
+  one screenshot holds both pictures of the same frame.
+
 ## Build and verify
 
 ```powershell
@@ -81,18 +107,15 @@ cmake --build --preset clang-x64-debug --target driveclub
    should stay at paper white. With Tone Mapper set to Vanilla, the picture should match the vanilla
    SDR look.
 
-Measured on 0.4.2 (noon, clear, Canada circuit, 600-nit peak, 200-nit paper white, four
-vanilla/RenoDX frame pairs):
+Measured on 0.5.1 with `CompareRows=1` (Chile circuit, 18:00, sun in view, 200-nit paper white; original and
+mod in the same frame, HUD excluded except for the maximum):
 
-| | Vanilla | RenoDX |
-|---|---|---|
-| Post-DLSS scene max | 1.0 | 27.8 |
-| p99.9 | 200 nits | 233–359 nits |
-| Max | 200 nits | 515–602 nits |
-| Sky p99 (top of frame, HUD excluded) | 0.99× paper | 1.45× paper |
-| Mean median | 32 nits | 34 nits |
-
-No frame had pixels near the peak.
+| | Original | Mod, peak 600 | Mod, peak 2300 |
+|---|---|---|---|
+| Median | 6.2–7.0 nits | 7.0 nits | 6.3 nits |
+| p99 | 194 nits | 431 nits | 653 nits |
+| Maximum channel | 201 nits | 601 nits | 2293 nits |
+| Pixels within 2 % of peak | - | 0.05 % | 0.01 % |
 
 ## Automation
 
@@ -100,7 +123,7 @@ The recomp has a native benchmark hook that drives an AI race with no input and 
 (`src/runtime_benchmark.c`):
 
 ```powershell
-$env:BB_BENCHMARK = 'track=canada_road_circuit_02_n,car=fe_458,tod=12,weather=Clear,seconds=600,timeout=420'
+$env:DC_BENCHMARK = 'track=canada_road_circuit_02_n,car=fe_458,tod=12,weather=Clear,seconds=600,timeout=420'
 & 'D:\DriveClub-Recomp\Launch-DriveClub-RenoDX.cmd' --play
 ```
 
@@ -108,8 +131,7 @@ $env:BB_BENCHMARK = 'track=canada_road_circuit_02_n,car=fe_458,tod=12,weather=Cl
   `rain=Light|Mid|Heavy`, `mode=TimeTrial|Race`, `view=chase|driverhead|attach`, `drive=ai|none`.
   `seconds` counts from game start, including loading (about 30 s). The game log ends with a
   `Benchmark: result ...` line.
-- The race is reached about 15–20 s after DevKit starts listening. Detect it by waiting for the race
-  composite hash `0xC1BE3894` in a DevKit snapshot.
+- The race is reached about 15–20 s after start. Detect it by the game log's `Benchmark: racing at` line.
 - Debug builds apply `<runtime>\renodx-dev\driveclub-override.ini` (`Key=value` lines, for example
   `ToneMapType=0`) whenever the file changes. This allows vanilla/RenoDX A/B captures without the
   overlay. Overrides are not saved.

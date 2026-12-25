@@ -2,8 +2,8 @@
 #define SRC_GAMES_DRIVECLUB_SHARED_H_
 
 // Shader injection rides on Vulkan push constants. Guest pipelines from the recomp's shader
-// recompiler already use a 128-byte AuxData block, so replacements of guest shaders define
-// PUSH_CONSTANTS_OFFSET 128 before including this file. The recomp's host passes use push
+// recompiler already have their own block, so replacements of guest shaders include
+// guest_push_constants.hlsli before this file. The recomp's host passes use push
 // descriptor layouts that RenoDX does not inject into, so their replacements skip this file.
 // The total push constant budget is 256 bytes, so keep this struct small.
 #ifndef PUSH_CONSTANTS_OFFSET
