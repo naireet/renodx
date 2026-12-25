@@ -27,27 +27,26 @@
 
 namespace {
 
+#ifdef __ALL_CUSTOM_SHADERS
 renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+#else
+renodx::mods::shader::CustomShaders custom_shaders = {};
+#endif
 
 ShaderInjectData shader_injection;
 
-void ApplyRecommendedLook() {
-  renodx::utils::settings::UpdateSettings({
-      {"ToneMapType", 1.f},
-      {"SceneGradeStrength", 100.f},
-      {"ColorGradeExposure", 1.f},
-      {"ColorGradeHighlights", 50.f},
-      {"ColorGradeShadows", 50.f},
-      {"ColorGradeContrast", 50.f},
-      {"ColorGradeSaturation", 50.f},
-      {"ColorGradeHighlightSaturation", 50.f},
-      {"ColorGradeBlowout", 0.f},
-      {"ColorGradeFlare", 0.f},
-  });
-}
-
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     {
+        new renodx::utils::settings::Setting{
+            .key = "ToneMapType",
+            .binding = &shader_injection.tone_map_type,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 1.f,
+            .label = "Tone Mapper",
+            .section = "Tone Mapping",
+            .tooltip = "Vanilla keeps the game's SDR curve. HDR extends its shoulder to peak brightness.",
+            .labels = {"Vanilla", "HDR"},
+        },
         // A Vulkan swapchain's colour space is fixed when it is created, so SDR output stays in the
         // HDR10 swapchain with the peak held at game brightness (shared.h RENODX_PEAK_WHITE_NITS).
         new renodx::utils::settings::Setting{
@@ -61,30 +60,12 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .tooltip = "SDR holds the picture at Game Brightness for a quick A/B. The swapchain stays HDR10.",
             .labels = {"SDR", "HDR"},
         },
-        new renodx::utils::settings::Setting{
-            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
-            .label = "Recommended",
-            .section = "Options",
-            .group = "button-line-0",
-            .tooltip = "Restores the recommended look (grading only; brightness levels are left alone).",
-            .on_change = &ApplyRecommendedLook,
-        },
     },
     renodx::templates::settings::CreateDefaultSettings({
-        {"ToneMapType", {.binding = &shader_injection.tone_map_type}},
         {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
         {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
         {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
         {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
-        {"SceneGradeStrength", {.binding = &shader_injection.scene_grade_strength}},
-        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure}},
-        {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
-        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows}},
-        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast}},
-        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation}},
-        {"ColorGradeHighlightSaturation", {.binding = &shader_injection.tone_map_highlight_saturation}},
-        {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout}},
-        {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
     }),
     {
         new renodx::utils::settings::Setting{
@@ -101,18 +82,7 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
 });
 
 void OnPresetOff() {
-  renodx::utils::settings::UpdateSettings({
-      {"ToneMapType", 0.f},
-      {"SceneGradeStrength", 100.f},
-      {"ColorGradeExposure", 1.f},
-      {"ColorGradeHighlights", 50.f},
-      {"ColorGradeShadows", 50.f},
-      {"ColorGradeContrast", 50.f},
-      {"ColorGradeSaturation", 50.f},
-      {"ColorGradeHighlightSaturation", 50.f},
-      {"ColorGradeBlowout", 0.f},
-      {"ColorGradeFlare", 0.f},
-  });
+  renodx::utils::settings::UpdateSettings({{"ToneMapType", 0.f}});
 }
 
 #ifndef NDEBUG
@@ -170,17 +140,19 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader;
       renodx::mods::swapchain::swapchain_proxy_compatibility_mode = false;
 
-      // The game's window image: the tonemap's (or, with an upscaler on, its window-size stand-in's)
-      // sRGB codes and the HUD over them, RGBA8 UNORM at the window's size, blitted to the swapchain.
-      renodx::mods::swapchain::resource_upgrade_infos.push_back({
-          .old_format = reshade::api::format::r8g8b8a8_unorm,
-          .new_format = reshade::api::format::r16g16b16a16_float,
-          .dimensions = {
-              .width = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
-              .height = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
-          },
-          .usage_include = reshade::api::resource_usage::render_target,
-      });
+      // The game's window image: the FXAA pass's output (the tonemap's display codes, HDR above 1.0) and the
+      // HUD over it, RGBA8 at the window's size (typeless with UNORM views), blitted to the swapchain.
+      for (const auto old_format : {reshade::api::format::r8g8b8a8_typeless, reshade::api::format::r8g8b8a8_unorm}) {
+        renodx::mods::swapchain::resource_upgrade_infos.push_back({
+            .old_format = old_format,
+            .new_format = reshade::api::format::r16g16b16a16_float,
+            .dimensions = {
+                .width = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+                .height = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
+            },
+            .usage_include = reshade::api::resource_usage::render_target,
+        });
+      }
 
       // Vulkan: the guest layouts already push 32 bytes; RenoDX's injection is appended after them.
       renodx::mods::shader::allow_multiple_push_constants = true;

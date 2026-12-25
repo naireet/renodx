@@ -11,14 +11,14 @@ recompilation of Bayonetta 3 v1.2.0 with an NVN renderer on Vulkan (tested on 0.
   upscaler does not clip.
 - Four tonemap stages (the ones B3-Express's `film_grain` option finds, `gpu/vk/nvn_res.c`
   `post_stage`) put each channel through a toe, a straight part and an exponential shoulder that
-  ends at SDR white, multiply grain and vignette, clamp, encode sRGB and, in three of them, apply a
-  grading LUT. They are replaced: the vanilla maths stay in place, and `tonemap.hlsli` feeds the
-  pre-curve scene (untonemapped), the curve's own output (neutral SDR) and the vanilla result
-  (graded SDR) to RenoDX's `ToneMapPass`.
-- Their output and the window image the HUD is drawn on (RGBA8 at the window's size) are upgraded
-  to `RGBA16F`. The recomp blits the window image to the swapchain; RenoDX makes the swapchain HDR10
-  and its proxy pass encodes PQ (UI at UI brightness, the scene at game brightness).
-
+  ends at SDR white, then apply grain, vignette, a clamp, the sRGB encode and (in three) a grading LUT.
+  Three are replaced (`0x8079C1D0`, `0x511DB9EB`, `0x282EC9D2`): the vanilla maths are kept verbatim
+  and one gain per pixel extends the game's own shoulder so it ends at peak / game brightness
+  (Witch Time's method, `runtime/nvn_vk_m4.c` `hdr_stage_text`). Below the shoulder the gain is 1, so
+  midtones, grain, vignette and the LUT's hue stay the game's.
+- The window image the FXAA pass and the HUD draw into (RGBA8, window size) is upgraded to
+  `RGBA16F`. The swapchain becomes HDR10 and RenoDX's proxy decodes the game's codes (sRGB, or 2.2
+  with gamma correction) and encodes PQ, with the HUD at UI brightness.
 ## Requirements
 
 - `SNX_VK_GPL=0` in the environment. With Vulkan graphics pipeline libraries on, ReShade sees no
