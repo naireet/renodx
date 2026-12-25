@@ -12,7 +12,7 @@ recompilation of Bayonetta 3 v1.2.0 with an NVN renderer on Vulkan (tested on 0.
 - Four tonemap stages (the ones B3-Express's `film_grain` option finds, `gpu/vk/nvn_res.c`
   `post_stage`) put each channel through a toe, a straight part and an exponential shoulder that
   ends at SDR white, then apply grain, vignette, a clamp, the sRGB encode and (in three) a grading LUT.
-  Three are replaced (`0x8079C1D0`, `0x511DB9EB`, `0x282EC9D2`): the vanilla maths are kept verbatim
+  All four are replaced (`0x8079C1D0`, `0x511DB9EB`, `0x282EC9D2`, `0xE43C075D`): the vanilla maths are kept verbatim
   and one gain per pixel extends the game's own shoulder so it ends at peak / game brightness
   (Witch Time's method, `runtime/nvn_vk_m4.c` `hdr_stage_text`). Below the shoulder the gain is 1, so
   midtones, grain, vignette and the LUT's hue stay the game's.
