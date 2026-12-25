@@ -6,15 +6,15 @@
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;
-  float graphics_white_nits;
   float tone_map_type;
-
   float gamma_correction;
+
   float tone_map_exposure;
   float tone_map_highlights;
   float tone_map_shadows;
-
   float tone_map_contrast;
+
+  float tone_map_flare;
   float tone_map_saturation;
   float tone_map_blowout;
   float output_hdr;

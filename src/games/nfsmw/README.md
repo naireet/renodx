@@ -25,8 +25,14 @@ light above white is lost only because the scene is stored in 8 bits. The add-on
 shader hashes to recapture after an update. `ReShade.log` should have one "first ... shader patched" line each for the
 game pixel, resolve and present shaders, and one "scene target" line.
 
+## Look
+
+The defaults are neutral: no added saturation or contrast, blacks and midtones as in the original, only the light above
+white changes. Contrast and Flare are there to adjust by taste (Flare 0 = off).
+
 ## Known limits
 
+- The HUD is drawn into the same picture as the scene, so it follows Game Brightness and has no level of its own.
 - The blurred part of depth-of-field shots goes through a half-size copy and stays SDR.
 - Movies and menus are SDR at game brightness.
 

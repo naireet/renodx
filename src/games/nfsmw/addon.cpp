@@ -68,13 +68,13 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
     renodx::templates::settings::CreateDefaultSettings({
         {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
         {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
-        {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
         {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
         {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure}},
         {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
         {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows}},
         {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast}},
         {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation}},
+        {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
         {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout, .default_value = 50.f}},
     }),
     {
@@ -99,6 +99,7 @@ void OnPresetOff() {
       {"ColorGradeShadows", 50.f},
       {"ColorGradeContrast", 50.f},
       {"ColorGradeSaturation", 50.f},
+      {"ColorGradeFlare", 0.f},
   });
 }
 
