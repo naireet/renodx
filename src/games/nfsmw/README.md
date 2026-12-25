@@ -30,6 +30,19 @@ game pixel, resolve and present shaders, and one "scene target" line.
 The defaults are neutral: no added saturation or contrast, blacks and midtones as in the original, only the light above
 white changes. Contrast and Flare are there to adjust by taste (Flare 0 = off).
 
+## Checked
+
+2026-12-25, SpeedBreaker 0.2.8 beta 11, first career race, 3x, paper 200, one parked scene:
+
+| | p99.9 | max |
+|---|---|---|
+| Vanilla | 198 | 198 |
+| Peak 600 | 525 | 595 |
+| Peak 2300 | 963 | 1995 |
+
+Midtones are within 1.5 % of Vanilla (median). About 0.9 % of the picture was above white, at a median of 3x white. Not
+checked: garage, pursuits, split screen, long sessions, frame rate, and sky or smoke at 2300.
+
 ## Known limits
 
 - The HUD is drawn into the same picture as the scene, so it follows Game Brightness and has no level of its own.
@@ -42,3 +55,4 @@ white changes. Contrast and Flare are there to adjust by taste (Flare 0 = off).
 - `RENODX_NFSMW_LIVE=<file>` applies `Key=value` lines (for example `ToneMapPeakNits=2300`) while the game runs.
 - Unattended route on a new profile (put `portable.txt` next to a copy of the exe so its data stays there):
   `NFSMW_INPUT_SCRIPT="8-26/2:START,30-130/4:DOWN,31-131/4:A,32.5-132.5/4:START,145:A"` reaches the first race.
+  Set `NFSMW_WHATS_NEW=0` too: the window after an update swallows the script.
