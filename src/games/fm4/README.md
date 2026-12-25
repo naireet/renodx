@@ -19,15 +19,16 @@ upgrades alone can't carry HDR. Instead:
 2. **Encoding** (`encoding.hlsli`): codes up to 0.8 are the game's own; the range above holds log2 steps
    up to 16× SDR white. The pixel's alpha is set to 1/3 as a marker (`marker.hlsli`).
 3. **Swap gamma** (`swap_gamma_0x0D4A3B76`) and **HUD mask** (`hud_mask_0xE604A6D1`), the recomp's host
-   compute passes: as vanilla, but the guest output's alpha (the UI mask) is 0 only where the marker is,
-   so frames without a HUD keep their HDR scene, and a composite that isn't replaced shows as plain SDR.
+   compute passes. The mask separates the HUD from the scene, and also counts pixels without the marker
+   as HUD, so a composite that isn't replaced shows as plain SDR. Frames without a HUD (fly-bys) get no
+   mask pass, and the swap gamma pass can't see the marker (the front buffer is read without alpha):
+   the add-on tracks whether a composite was drawn in the frame and replaces the pass only then.
 4. **HDR output** (`hdr_output_0x13CD997B`, the recomp's own scRGB presenter pass, which vanilla uses to
    inverse-tone-map SDR): decodes the scene, applies the grading sliders and rolls off to Peak
    Brightness. The HUD and host menus (F6) stay SDR at UI Brightness. The presenter's 8-bit stand-in
    image is upgraded to RGBA16F so the 10-bit codes reach it intact.
 
-The design is shared with `fh1ri` (Forza Horizon ReImagined), whose DLSS path drops the marker and
-tracks the frames instead. With an SDR swapchain (Windows HDR off) the composites stay vanilla.
+The design is shared with `fh1ri` (Forza Horizon ReImagined). With an SDR swapchain (Windows HDR off) the composites stay vanilla.
 
 ## Requirements
 
@@ -46,6 +47,10 @@ SDR reference.
 
 ## Known limits
 
+- 2D menus stay SDR. The car picture in the car selection menu looks like a composite render shown as SDR,
+  so its brightest highlights are probably dimmer than in the original (whites near 130 of 200 nits).
+- During fades (fly-by camera cuts) highlights drop to the SDR range, as the fade counts as HUD.
+- No vignette slider.
 - With FXAA instead of an upscaler the recomp uses another swap gamma variant (not replaced): frames
   without a HUD (fly-bys) then show at UI decode.
 

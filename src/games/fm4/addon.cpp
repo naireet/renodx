@@ -5,6 +5,7 @@
 
 #define ImTextureID ImU64
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -28,13 +29,50 @@
 
 namespace {
 
-renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
-
 ShaderInjectData shader_injection;
 
 // The recomp presents HDR itself (present_hdr = true): an scRGB swapchain fed by its HDR output
 // pass, which is replaced here. With an SDR swapchain the composites stay vanilla.
 bool hdr_swapchain = false;
+
+// The swap gamma pass reads the front buffer without its alpha, so it can't see the composites' marker
+// (the HUD mask can: it reads a copy of the scene from before the HUD). The renderer records composite
+// and swap gamma in this order on one thread, so whether the frame's scene is encoded moves along here.
+std::atomic_bool composite_drawn = false;
+std::atomic_bool scene_encoded = false;
+// The command list of the last swap gamma pass: with a temporal upscaler the pass runs a second time in
+// the same list, on the scene without the HUD.
+std::atomic<reshade::api::command_list*> swap_gamma_command_list = nullptr;
+
+constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
+constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
+constexpr uint32_t HDR_OUTPUT_HASH = 0x13CD997Bu;
+
+renodx::mods::shader::CustomShaders CreateCustomShaders() {
+  renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
+  for (auto& [hash, shader] : shaders) {
+    switch (hash) {
+      case HUD_MASK_HASH:
+      case HDR_OUTPUT_HASH:
+        break;
+      case SWAP_GAMMA_HASH:
+        shader.on_replace = [](reshade::api::command_list* cmd_list) {
+          const bool first_in_frame = swap_gamma_command_list.exchange(cmd_list) != cmd_list;
+          if (first_in_frame) {
+            scene_encoded = composite_drawn.exchange(false);
+          }
+          return scene_encoded.load();
+        };
+        break;
+      default:
+        shader.on_drawn = [](reshade::api::command_list*) { composite_drawn = hdr_swapchain; };
+        break;
+    }
+  }
+  return shaders;
+}
+
+renodx::mods::shader::CustomShaders custom_shaders = CreateCustomShaders();
 
 // Neutral: the SDR range is the game's own grade.
 void ApplyRecommendedLook() {
@@ -142,6 +180,11 @@ void OnPresetOff() {
   });
 }
 
+void OnResetCommandList(reshade::api::command_list* cmd_list) {
+  reshade::api::command_list* expected = cmd_list;
+  swap_gamma_command_list.compare_exchange_strong(expected, nullptr);
+}
+
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   const auto color_space = swapchain->get_color_space();
   hdr_swapchain = color_space == reshade::api::color_space::extended_srgb_linear
@@ -231,6 +274,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      reshade::unregister_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
       break;
   }
@@ -245,6 +289,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+    reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
     std::error_code error;
     if (std::filesystem::is_directory(renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev", error)) {
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);

@@ -16,7 +16,7 @@ const float FM4_CODE_KNEE = 0.8;
 const float FM4_LINEAR_KNEE = FM4_CODE_KNEE * FM4_CODE_KNEE;
 const float FM4_LINEAR_MAX = 16.0;
 const float FM4_EXTEND_FROM = 0.5;
-// marker.hlsli: tells the swap gamma and HUD mask passes that the pixel holds the encoded scene.
+// marker.hlsli: tells the HUD mask pass that the pixel holds the encoded scene.
 const float FM4_ENCODED_SCENE_ALPHA = 1.0 / 3.0;
 
 // Exposed scene + bloom, in any channel order. A generated line sets it where the shader computes it, as
