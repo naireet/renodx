@@ -31,6 +31,12 @@ SDR white from before the game's tone map instead.
   The other `present_hdr_*` keys no longer matter: Peak / Game / UI Brightness do.
 - ReShade 6.9 through the global Vulkan layer (a `ReShade.ini` next to `forza.exe`).
 
+## Look
+
+The defaults are neutral: up to about half of SDR white the picture is the game's own grade, with no added
+saturation and no raised blacks; only the clipped highlights change. Contrast and Flare (deeper
+shadows) are there to taste.
+
 ## Recapturing hashes
 
 1. Start the game with `--dump_shaders=<dir>` and wait for the title screen: the shader warm-up

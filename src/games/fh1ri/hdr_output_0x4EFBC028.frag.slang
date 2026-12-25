@@ -51,7 +51,7 @@ float4 main(float4 frag_coord: SV_Position) : SV_Target {
     config.highlights = shader_injection.tone_map_highlights;
     config.shadows = shader_injection.tone_map_shadows;
     config.contrast = shader_injection.tone_map_contrast;
-    config.flare = shader_injection.tone_map_flare;
+    config.flare = 0.10f * pow(shader_injection.tone_map_flare, 10.f);  // RenoDRT's slider response
     config.saturation = shader_injection.tone_map_saturation;
     config.dechroma = shader_injection.tone_map_blowout;
     config.blowout = -1.f * (shader_injection.tone_map_highlight_saturation - 1.f);
