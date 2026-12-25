@@ -27,7 +27,6 @@ struct ShaderInjectData {
   float tone_map_flare;
 
   float gamma_correction;
-  float custom_bloom;
   float custom_overbright;
   float debug_mode;
 };
@@ -47,7 +46,6 @@ struct ShaderInjectData {
 #define RENODX_TONE_MAP_BLOWOUT              shader_injection.tone_map_blowout
 #define RENODX_TONE_MAP_FLARE                shader_injection.tone_map_flare
 #define RENODX_GAMMA_CORRECTION              shader_injection.gamma_correction
-#define CUSTOM_BLOOM                         shader_injection.custom_bloom
 #define CUSTOM_OVERBRIGHT                    shader_injection.custom_overbright
 #define DEBUG_MODE                           shader_injection.debug_mode
 
