@@ -1,0 +1,38 @@
+# Need for Speed Most Wanted 2005 (SpeedBreaker)
+
+RenoDX HDR for the Xbox 360 game under the [SpeedBreaker](https://github.com/SpeedBreakerProject/speedbreaker) static
+recompilation, written against 0.2.8 (own Vulkan renderer).
+
+## Requirements
+
+- ReShade 6.9 (Vulkan layer) with a `ReShade.ini` next to `SpeedBreaker.exe`, and `renodx-nfsmw.addon64` there too.
+- SpeedBreaker settings: `hdr = false` (its HDR stretches the finished SDR picture) and `internal_resolution` above 1x
+  (`"2x"` or `"3x"`). At 1x the picture stays SDR.
+- Keep `scaling = "bicubic"`: the FSR path has not been adapted.
+
+## How it works
+
+The game has no tone mapper. Its shaders write display codes with no upper limit and the final combine is linear, so the
+light above white is lost only because the scene is stored in 8 bits. The add-on:
+
+1. makes the host-resolution scene target RGBA16F and clamps shader outputs to 0..8 (alpha 0..1);
+2. lets SpeedBreaker's resolve store codes above 0.5 on a dithered logarithm (1.0 = 185/255, top about 4.1), in the
+   host-resolution copy only. The 1x copy that drives bloom and exposure stays as in the original;
+3. decodes that wherever a game shader or the present pass reads a scene-sized picture;
+4. rolls light above SDR white off to the display peak in the HDR10 proxy. Everything up to white is untouched.
+
+`spirv_patch.hpp` finds the shaders by the names left in their SPIR-V and edits them as they are created, so there are no
+shader hashes to recapture after an update. `ReShade.log` should have one "first ... shader patched" line each for the
+game pixel, resolve and present shaders, and one "scene target" line.
+
+## Known limits
+
+- The blurred part of depth-of-field shots goes through a half-size copy and stays SDR.
+- Movies and menus are SDR at game brightness.
+
+## Build and check
+
+- Target: `nfsmw` (`renodx-nfsmw.addon64`).
+- `RENODX_NFSMW_LIVE=<file>` applies `Key=value` lines (for example `ToneMapPeakNits=2300`) while the game runs.
+- Unattended route on a new profile (put `portable.txt` next to a copy of the exe so its data stays there):
+  `NFSMW_INPUT_SCRIPT="8-26/2:START,30-130/4:DOWN,31-131/4:A,32.5-132.5/4:START,145:A"` reaches the first race.
