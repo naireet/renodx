@@ -55,4 +55,14 @@ and write the RGBA8 image that is later stretched to the window, just before the
 
 ## Automation
 
-Not verified yet.
+Unattended runs use a full copy of `Bayo3_120\` (the runtime refuses junctions in `Bayo3_120_data`,
+and saves live there) and the runtime's own hooks: `--shot=<path> --shot_every=600` for PPM
+screenshots, and the `script=ms:hexbuttons,...` key in the copy's `Bayo3_120.ini`, which the runtime
+reloads while it runs and feeds to player 1 without window focus (timed from video init). Route:
+title `A`, main menu Continue `A`, chapter map throw `Y`, Chapter 1 Start `A`, then each cutscene
+`+`, wait 3 s, `Up`, `A` (Skip). Verse 1 is lit outdoor gameplay with the HUD.
+
+Hashes: `SNX_NVN_SPV_DUMP=<dir>` saves every translated stage; the CRC32 of a `.spv` is its RenoDX
+hash, and the tonemap stages are the `.bin` files whose FNV-1a (`post_stage`) matches. With
+`SNX_VK_GPL` left on, `SNX_NVN_PREP_RUN=1` and the `shader_cache\prepared*.bin` files moved aside,
+the preparation pass dumps every stage of the game in about a minute, with no need to reach a scene.
