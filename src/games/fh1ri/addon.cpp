@@ -6,6 +6,7 @@
 #define ImTextureID ImU64
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -46,6 +47,13 @@ constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x4EFBC028u;
 
+// The main menu draws a full-screen SDR movie over the composited scene: the guest's YCbCr decode
+// (both translations), then its UI image shader, which the HUD uses as well.
+constexpr uint32_t MOVIE_DECODE_HASHES[] = {0x85ACCA9Eu, 0x8ED3C2A1u};
+constexpr uint32_t UI_IMAGE_HASH = 0x5C76DF23u;
+constexpr auto MOVIE_TIMEOUT = std::chrono::seconds(1);
+std::atomic<std::chrono::steady_clock::time_point> last_movie_decode = std::chrono::steady_clock::time_point{};
+
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
   for (auto& [hash, shader] : shaders) {
@@ -66,6 +74,23 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         break;
     }
   }
+
+  // Watched only, never replaced.
+  const auto watch = [&shaders](uint32_t hash, void (*on_drawn)(reshade::api::command_list*)) {
+    shaders[hash] = {
+        .crc32 = hash,
+        .on_replace = [](reshade::api::command_list*) { return false; },
+        .on_drawn = on_drawn,
+    };
+  };
+  for (const auto hash : MOVIE_DECODE_HASHES) {
+    watch(hash, [](reshade::api::command_list*) { last_movie_decode = std::chrono::steady_clock::now(); });
+  }
+  watch(UI_IMAGE_HASH, [](reshade::api::command_list*) {
+    if (composite_drawn && std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT) {
+      composite_drawn = false;
+    }
+  });
   return shaders;
 }
 
