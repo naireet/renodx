@@ -10,11 +10,16 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
+
+#include <nvsdk_ngx_defs.h>
+#include <nvsdk_ngx_defs_dlssg.h>
+#include <nvsdk_ngx_params.h>
 
 #include <embed/shaders.h>
 
@@ -34,7 +39,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 ShaderInjectData shader_injection;
 
 // The recomp's present chain only becomes HDR capable with its own HDR output on (launcher
-// hdr=1, BB_HDR=1): the swapchain is then HDR10 and its inverse-tonemap pass is replaced here.
+// hdr=1, DC_HDR=1): the swapchain is then HDR10 and its inverse-tonemap pass is replaced here.
 // With HDR off the add-on stays inert and the game looks vanilla.
 bool hdr_output_enabled = false;
 float force_dlss_hdr_input = 1.f;
@@ -154,6 +159,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .parse = [](float value) { return value * 0.03f; },
         },
         new renodx::utils::settings::Setting{
+            .key = "CompareRows",
+            .binding = &shader_injection.custom_compare_rows,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Compare Rows",
+            .section = "Effects",
+            .tooltip = "Draws every other row as the original game, for measuring both pictures in one screenshot.",
+            .is_visible = []() { return false; },
+        },
+        new renodx::utils::settings::Setting{
             .key = "ForceDlssHdrInput",
             .binding = &force_dlss_hdr_input,
             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
@@ -161,7 +176,7 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .label = "DLSS HDR Input",
             .section = "Upscaling",
             .tooltip = "The recomp feeds DLSS the game's linear HDR scene but creates it in SDR mode, which clips highlights. "
-                       "On: create DLSS with HDR input. Takes effect on the next game start.",
+                       "On: create DLSS and DLSS Frame Generation with HDR input. Takes effect on the next game start.",
         },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -191,9 +206,9 @@ void OnPresetOff() {
   });
 }
 
-// Mirror of the recomp's DLSS bridge ABI (gpu/dlss_bridge/bbport_dlss_bridge.h), only as far as
-// CreateFeature. Vulkan handles are kept opaque.
-struct BbDlssFeature {
+// Mirror of the recomp's DLSS bridge ABI (gpu/dlss_bridge/dlss_bridge.h, ABI 2 and up), only as far
+// as FrameGenEvaluate. Vulkan handles are kept opaque and formats are VkFormat values.
+struct DcDlssFeature {
   uint32_t input_width;
   uint32_t input_height;
   uint32_t output_width;
@@ -204,31 +219,149 @@ struct BbDlssFeature {
   int32_t hdr;
 };
 
-using BbDlssCreateFeature = int32_t (*)(void* command, const BbDlssFeature* feature);
+struct DcDlssImage {
+  void* image;
+  void* view;
+  uint32_t subresource_range[5];
+  uint32_t format;
+  uint32_t width;
+  uint32_t height;
+};
 
-struct BbDlssApi {
+struct DcDlssgFeature {
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t render_width;
+  uint32_t render_height;
+};
+
+struct DcDlssgEvaluate {
+  DcDlssImage backbuffer;
+  DcDlssImage depth;
+  DcDlssImage motion;
+  DcDlssImage output;
+  DcDlssImage hudless;
+  float jitter_x;
+  float jitter_y;
+  float camera_near;
+  float camera_far;
+  float camera_fov;
+  int32_t depth_inverted;
+  int32_t reset;
+  uint32_t multi_frame_count;
+  uint32_t multi_frame_index;
+  int32_t has_matrices;
+  float view_to_clip[4][4];
+  float clip_to_prev_clip[4][4];
+  float prev_clip_to_clip[4][4];
+};
+
+using DcDlssCreateFeature = int32_t (*)(void* command, const DcDlssFeature* feature);
+using DcDlssFrameGenCreate = int32_t (*)(void* command, const DcDlssgFeature* feature);
+using DcDlssFrameGenEvaluate = int32_t (*)(void* command, const DcDlssgEvaluate* evaluate);
+
+struct DcDlssApi {
   uint32_t abi;
   void* configure;
   void* instance_extensions;
   void* device_extensions;
   void* initialize;
-  BbDlssCreateFeature create_feature;
+  DcDlssCreateFeature create_feature;
+  void* evaluate;
+  void* release_feature;
+  void* shutdown;
+  void* frame_gen_max_count;
+  DcDlssFrameGenCreate frame_gen_create;
+  DcDlssFrameGenEvaluate frame_gen_evaluate;
 };
 
-using BbDlssGetApi = const BbDlssApi* (*)();
+using DcDlssGetApi = const DcDlssApi* (*)();
+using NgxVulkanEvaluateFeature = NVSDK_NGX_Result(NVSDK_CONV*)(
+    void* command, const NVSDK_NGX_Handle* feature, const NVSDK_NGX_Parameter* parameters, void* callback);
 
-BbDlssCreateFeature original_dlss_create_feature = nullptr;
+constexpr uint32_t VK_FORMAT_R8G8B8A8_UNORM_VALUE = 37;
+constexpr uint32_t VK_FORMAT_R16G16B16A16_SFLOAT_VALUE = 97;
 
-int32_t DlssCreateFeatureWithHdrInput(void* command, const BbDlssFeature* feature) {
-  BbDlssFeature hdr_feature = *feature;
+DcDlssCreateFeature original_dlss_create_feature = nullptr;
+DcDlssFrameGenCreate original_dlss_frame_gen_create = nullptr;
+DcDlssFrameGenEvaluate original_dlss_frame_gen_evaluate = nullptr;
+NgxVulkanEvaluateFeature original_ngx_evaluate_feature = nullptr;
+thread_local bool evaluating_frame_gen = false;
+
+int32_t DlssCreateFeatureWithHdrInput(void* command, const DcDlssFeature* feature) {
+  DcDlssFeature hdr_feature = *feature;
   hdr_feature.hdr = 1;
   return original_dlss_create_feature(command, &hdr_feature);
 }
 
+NVSDK_NGX_Result NVSDK_CONV NgxEvaluateFeatureWithHdrColor(
+    void* command, const NVSDK_NGX_Handle* feature, const NVSDK_NGX_Parameter* parameters, void* callback) {
+  if (evaluating_frame_gen) {
+    const_cast<NVSDK_NGX_Parameter*>(parameters)->Set(NVSDK_NGX_DLSSG_Parameter_ColorBuffersHDR, 1u);
+  }
+  return original_ngx_evaluate_feature(command, feature, parameters, callback);
+}
+
+renodx::utils::minhook::Function ngx_evaluate_feature_hook = {
+    NgxVulkanEvaluateFeature{nullptr},
+    &NgxEvaluateFeatureWithHdrColor,
+    &original_ngx_evaluate_feature,
+};
+
+// Frame Generation runs on the presenter's frames before the recomp's HDR output pass. The recomp
+// describes them as R8G8B8A8 SDR, but the resource upgrades made them linear RGBA16F, so NGX is told
+// the real format and that the colour is HDR. The bridge has no field for the latter.
+int32_t DlssFrameGenCreateWithHdrColor(void* command, const DcDlssgFeature* feature) {
+  if (ngx_evaluate_feature_hook.target == nullptr) {
+    HMODULE ngx = GetModuleHandleW(L"_nvngx.dll");
+    if (ngx != nullptr) {
+      ngx_evaluate_feature_hook.target =
+          reinterpret_cast<void*>(GetProcAddress(ngx, "NVSDK_NGX_VULKAN_EvaluateFeature"));
+    }
+    try {
+      renodx::utils::minhook::Create(ngx_evaluate_feature_hook);
+      renodx::utils::minhook::Enable(ngx_evaluate_feature_hook);
+      reshade::log::message(reshade::log::level::info, "driveclub: DLSS Frame Generation runs on HDR colour.");
+    } catch (const std::exception& e) {
+      reshade::log::message(
+          reshade::log::level::warning, (std::string("driveclub: Frame Generation HDR hook failed: ") + e.what()).c_str());
+    }
+  }
+  DcDlssgFeature hdr_feature = *feature;
+  if (hdr_feature.format == VK_FORMAT_R8G8B8A8_UNORM_VALUE) {
+    hdr_feature.format = VK_FORMAT_R16G16B16A16_SFLOAT_VALUE;
+  }
+  return original_dlss_frame_gen_create(command, &hdr_feature);
+}
+
+int32_t DlssFrameGenEvaluateWithHdrColor(void* command, const DcDlssgEvaluate* evaluate) {
+  DcDlssgEvaluate hdr_evaluate = *evaluate;
+  for (auto* image : {&hdr_evaluate.backbuffer, &hdr_evaluate.output, &hdr_evaluate.hudless}) {
+    if (image->format == VK_FORMAT_R8G8B8A8_UNORM_VALUE) {
+      image->format = VK_FORMAT_R16G16B16A16_SFLOAT_VALUE;
+    }
+  }
+  evaluating_frame_gen = true;
+  const int32_t result = original_dlss_frame_gen_evaluate(command, &hdr_evaluate);
+  evaluating_frame_gen = false;
+  return result;
+}
+
 renodx::utils::minhook::Function dlss_create_feature_hook = {
-    BbDlssCreateFeature{nullptr},
+    DcDlssCreateFeature{nullptr},
     &DlssCreateFeatureWithHdrInput,
     &original_dlss_create_feature,
+};
+renodx::utils::minhook::Function dlss_frame_gen_create_hook = {
+    DcDlssFrameGenCreate{nullptr},
+    &DlssFrameGenCreateWithHdrColor,
+    &original_dlss_frame_gen_create,
+};
+renodx::utils::minhook::Function dlss_frame_gen_evaluate_hook = {
+    DcDlssFrameGenEvaluate{nullptr},
+    &DlssFrameGenEvaluateWithHdrColor,
+    &original_dlss_frame_gen_evaluate,
 };
 bool dlss_hook_installed = false;
 
@@ -270,16 +403,22 @@ void OnInitDevice(reshade::api::device* device) {
   // The bridge is loaded before the device exists: the recomp queries its Vulkan extensions.
   HMODULE bridge = GetModuleHandleW(L"driveclub_dlss.dll");
   if (bridge == nullptr) return;
-  auto get_api = reinterpret_cast<BbDlssGetApi>(GetProcAddress(bridge, "BbDlssGetApi"));
+  auto get_api = reinterpret_cast<DcDlssGetApi>(GetProcAddress(bridge, "DcDlssGetApi"));
   if (get_api == nullptr) return;
-  const BbDlssApi* api = get_api();
-  if (api == nullptr || api->create_feature == nullptr) return;
+  const DcDlssApi* api = get_api();
+  if (api == nullptr || api->abi < 2 || api->create_feature == nullptr) return;
 
   try {
     dlss_create_feature_hook.target = reinterpret_cast<void*>(api->create_feature);
     renodx::utils::minhook::Initialize();
     renodx::utils::minhook::Create(dlss_create_feature_hook);
     renodx::utils::minhook::Enable(dlss_create_feature_hook);
+    dlss_frame_gen_create_hook.target = reinterpret_cast<void*>(api->frame_gen_create);
+    dlss_frame_gen_evaluate_hook.target = reinterpret_cast<void*>(api->frame_gen_evaluate);
+    for (const auto* hook : {&dlss_frame_gen_create_hook, &dlss_frame_gen_evaluate_hook}) {
+      renodx::utils::minhook::Create(*hook);
+      renodx::utils::minhook::Enable(*hook);
+    }
     dlss_hook_installed = true;
     reshade::log::message(reshade::log::level::info, "driveclub: DLSS is created with HDR input.");
   } catch (const std::exception& e) {
@@ -297,21 +436,21 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_ATTACH: {
       if (!reshade::register_addon(h_module)) return FALSE;
 
-      const char* bb_hdr = std::getenv("BB_HDR");
-      hdr_output_enabled = bb_hdr != nullptr && std::string_view(bb_hdr) == "1";
+      const char* dc_hdr = std::getenv("DC_HDR");
+      hdr_output_enabled = dc_hdr != nullptr && std::string_view(dc_hdr) == "1";
 
       renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
       if (!hdr_output_enabled) {
-        reshade::log::message(reshade::log::level::warning, "driveclub: BB_HDR is not 1, staying inactive.");
+        reshade::log::message(reshade::log::level::warning, "driveclub: DC_HDR is not 1, staying inactive.");
         break;
       }
 
-      // The recomp's HDR output pass (replaced by output_0x4B878762) scales the frame by its own
+      // The recomp's HDR output pass (replaced by output_0xB0DFAA64) scales the frame by its own
       // paper white, which it reads from data\user\hdr.ini at start (launcher hdr_paper, Page Up /
       // Page Down in game). Host passes get no RenoDX constants, so the guest composite is scaled
       // against that paper white instead: scene white lands at Game Brightness, UI at paper white.
       shader_injection.custom_output_paper = 200.f;
-      if (const char* user_directory = std::getenv("BB_GPU_USER_DIR"); user_directory != nullptr) {
+      if (const char* user_directory = std::getenv("DC_GPU_USER_DIR"); user_directory != nullptr) {
         std::ifstream hdr_ini(std::filesystem::path(user_directory) / "hdr.ini");
         std::string line;
         while (std::getline(hdr_ini, line)) {
@@ -371,9 +510,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 #endif
         // On process exit (lpv_reserved set) the bridge may already be unmapped: leave it.
         if (dlss_hook_installed && lpv_reserved == nullptr) {
-          renodx::utils::minhook::Disable(dlss_create_feature_hook);
-          renodx::utils::minhook::Remove(dlss_create_feature_hook);
-          renodx::utils::minhook::Uninitialize();
+          renodx::utils::minhook::Uninitialize();  // Disables and removes every hook.
           dlss_hook_installed = false;
         }
       }

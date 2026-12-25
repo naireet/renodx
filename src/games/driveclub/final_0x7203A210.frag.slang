@@ -29,7 +29,10 @@ SamplerState linear_sampler;
 [[vk::binding(6, 0)]]
 SamplerState scene_sampler;
 
-float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Barycentrics) : SV_Target {
+float4 main(
+    nointerpolation float4 attr0: TEXCOORD0,
+    float3 barycentrics: SV_Barycentrics,
+    float4 frag_position: SV_Position) : SV_Target {
   float4 v0 = GetAttributeAtVertex(attr0, 0);
   float4 v1 = GetAttributeAtVertex(attr0, 1);
   float4 v2 = GetAttributeAtVertex(attr0, 2);
@@ -49,9 +52,11 @@ float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Bar
   float3 bloom = bloom_texture.SampleLevel(linear_sampler, uv * bloom_transform.zw + bloom_transform.xy, 0).rgb;
 
   float3 composite = lerp(scene.rgb, blur.rgb, blur.a);
-  float3 untonemapped = exposure * composite + bloom * CUSTOM_BLOOM;
+  bool vanilla = UseVanilla(frag_position);
+  if (vanilla) composite = saturate(composite);  // The original's scene copy, see scene_copy_0x62234E9D.
+  float3 untonemapped = exposure * composite + bloom * (vanilla ? 1.f : CUSTOM_BLOOM);
 
-  float3 color = ToneMapComposite(untonemapped, lut_strength, lut_texture, linear_sampler);
+  float3 color = ToneMapComposite(untonemapped, lut_strength, lut_texture, linear_sampler, vanilla);
 
   // The guest target is a BGRA surface viewed as RGBA: the game writes channels reversed.
   return float4(color.bgr, scene.a);

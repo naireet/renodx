@@ -3,29 +3,48 @@
 
 #include "./shared.h"
 
+// Vanilla rendering: Tone Mapper Vanilla, or every other row in the same-frame comparison mode.
+bool UseVanilla(float4 position) {
+  return RENODX_TONE_MAP_TYPE == 0.f || (CUSTOM_COMPARE_ROWS != 0.f && (uint(position.y) & 1u) != 0u);
+}
+
 // Tail shared by the game's final composites: exposure * scene + bloom goes through the 32^3
 // grading LUT that doubles as the game's tonemapper. Returns the colour for the display target.
-float3 ToneMapComposite(float3 untonemapped, float lut_strength, Texture3D<float4> lut_texture, SamplerState lut_sampler) {
+float3 ToneMapComposite(
+    float3 untonemapped, float lut_strength, Texture3D<float4> lut_texture, SamplerState lut_sampler, bool vanilla) {
   float3 color;
   [branch]
-  if (RENODX_TONE_MAP_TYPE == 0.f) {
-    // Vanilla: the LUT is sampled with clamp-to-edge addressing and the UNORM target clamps.
+  if (vanilla) {
+    // The LUT is sampled with clamp-to-edge addressing and the UNORM target clamps.
     float3 lut = lut_texture.Sample(lut_sampler, untonemapped * 0.96875f + 0.015625f).rgb;
     color = saturate(lerp(untonemapped, lut, lut_strength));
   } else {
     [branch]
     if (CUSTOM_HIGHLIGHT_BOOST > 0.f) {
       // Opt-in: the game exposes skies just under 1.0, so lift near-white smoothly into HDR range.
-      float max_channel = renodx::math::Max(untonemapped);
-      untonemapped *= 1.f + CUSTOM_HIGHLIGHT_BOOST * smoothstep(0.8f, 1.2f, max_channel);
+      untonemapped *= 1.f + CUSTOM_HIGHLIGHT_BOOST * smoothstep(0.8f, 1.2f, renodx::math::Max(untonemapped));
     }
 
-    // The LUT only covers [0, 1]. Compress the max channel into it, grade, then undo the
-    // compression so highlights keep the LUT's hue and contrast without its hard clip.
-    float lut_scale = lerp(1.f, renodx::tonemap::neutwo::ComputeMaxChannelScale(untonemapped), CUSTOM_LUT_SCALING);
-    float3 lut_input = untonemapped * lut_scale;
-    float3 lut = lut_texture.Sample(lut_sampler, lut_input * 0.96875f + 0.015625f).rgb;
-    float3 graded = lerp(lut_input, lut, lut_strength * RENODX_COLOR_GRADE_STRENGTH) / lut_scale;
+    // The LUT covers [0, 1]. Everything inside it is graded exactly as in the original. Brighter
+    // pixels enter it scaled down to its edge by one gain, which is undone afterwards, so the light
+    // the game clips continues the grade instead of being compressed into it.
+    float grade_strength = lut_strength * RENODX_COLOR_GRADE_STRENGTH;
+    float3 clipped_input = saturate(untonemapped);
+    float3 clipped = lerp(
+        clipped_input, lut_texture.Sample(lut_sampler, clipped_input * 0.96875f + 0.015625f).rgb, grade_strength);
+    color = clipped;
+    float overflow = renodx::math::Max(untonemapped);
+    [branch]
+    if (overflow > 1.f) {
+      float3 scaled_input = max(0, untonemapped) / overflow;
+      float3 extended = overflow * lerp(
+          scaled_input, lut_texture.Sample(lut_sampler, scaled_input * 0.96875f + 0.015625f).rgb, grade_strength);
+      // The original's per-channel clip drifts bright colours towards white. Take half of that at
+      // equal luminance, so suns and skies are neither neon nor bleached.
+      float3 bleached = clipped * renodx::math::DivideSafe(
+          renodx::color::y::from::BT709(extended), renodx::color::y::from::BT709(clipped), 1.f);
+      color = lerp(clipped, lerp(extended, bleached, 0.5f), CUSTOM_LUT_SCALING);
+    }
 
     renodx::color::grade::Config grade_config = renodx::color::grade::config::Create();
     grade_config.exposure = RENODX_TONE_MAP_EXPOSURE;
@@ -36,7 +55,7 @@ float3 ToneMapComposite(float3 untonemapped, float lut_strength, Texture3D<float
     grade_config.saturation = RENODX_TONE_MAP_SATURATION;
     grade_config.dechroma = RENODX_TONE_MAP_BLOWOUT;
     grade_config.blowout = -1.f * (RENODX_TONE_MAP_HIGHLIGHT_SATURATION - 1.f);
-    color = renodx::color::grade::config::ApplyUserColorGrading(graded, grade_config);
+    color = renodx::color::grade::config::ApplyUserColorGrading(color, grade_config);
 
     [branch]
     if (CUSTOM_WHITE_BALANCE_TEMPERATURE != 0.f || CUSTOM_WHITE_BALANCE_TINT != 0.f) {
@@ -72,7 +91,17 @@ float3 ToneMapComposite(float3 untonemapped, float lut_strength, Texture3D<float
     if (RENODX_GAMMA_CORRECTION != 0.f) {
       peak_ratio = renodx::color::correct::Gamma(peak_ratio, true, RENODX_GAMMA_CORRECTION == 1.f ? 2.2f : 2.4f);
     }
-    color = renodx::tonemap::neutwo::MaxChannel(max(0, color), peak_ratio);
+    // Roll off by one gain per pixel, from paper white up: below it the picture is left alone.
+    color = max(0, color);
+    float max_channel = renodx::math::Max(color);
+    float shoulder_start = min(1.f, 0.5f * peak_ratio);
+    [branch]
+    if (max_channel > shoulder_start) {
+      float shoulder_range = peak_ratio - shoulder_start;
+      color *= (shoulder_start
+                + shoulder_range * renodx::tonemap::Neutwo((max_channel - shoulder_start) / shoulder_range))
+               / max_channel;
+    }
   }
 
   return renodx::draw::RenderIntermediatePass(color);

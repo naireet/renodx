@@ -35,6 +35,7 @@ struct ShaderInjectData {
   float custom_output_paper;
   float custom_white_balance_temperature;
   float custom_white_balance_tint;
+  float custom_compare_rows;
 };
 
 #ifndef __cplusplus
@@ -60,10 +61,11 @@ struct ShaderInjectData {
 #define CUSTOM_OUTPUT_PAPER                  shader_injection.custom_output_paper
 #define CUSTOM_WHITE_BALANCE_TEMPERATURE     shader_injection.custom_white_balance_temperature
 #define CUSTOM_WHITE_BALANCE_TINT            shader_injection.custom_white_balance_tint
+#define CUSTOM_COMPARE_ROWS                  shader_injection.custom_compare_rows
 
 // The game's final pass writes linear light into an sRGB render target and the UI blends in
 // linear over it, so the upgraded intermediate stays linear end to end. 1.0 is the recomp's paper
-// white (CUSTOM_OUTPUT_PAPER): its HDR output pass (output_0x4B878762) multiplies by it after a
+// white (CUSTOM_OUTPUT_PAPER): its HDR output pass (output_0xB0DFAA64) multiplies by it after a
 // fixed 2.2 gamma correction, so the intermediate pass pre-compensates that 2.2 and applies the
 // user's gamma correction setting instead.
 #define RENODX_INTERMEDIATE_ENCODING       0.f

@@ -1,4 +1,4 @@
-// In-race final scene composite, the race variant of final_0x6A5A6E54: heat-haze distortion,
+// In-race final scene composite, the race variant of final_0x7203A210: heat-haze distortion,
 // velocity motion blur, far blur, an alpha overlay, lens bloom, exposure and the 32^3 grading LUT,
 // written into the sRGB display target. Ported from the recompiled guest shader with its
 // interface mirrored (bindings, AuxData push block, per-vertex barycentric attribute).
@@ -51,7 +51,10 @@ float View(uint i) { return asfloat(view_constants[i + view_offset]); }
 float Post(uint i) { return asfloat(post_constants[i + post_offset]); }
 float4 Post4(uint i) { return float4(Post(i), Post(i + 1u), Post(i + 2u), Post(i + 3u)); }
 
-float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Barycentrics) : SV_Target {
+float4 main(
+    nointerpolation float4 attr0: TEXCOORD0,
+    float3 barycentrics: SV_Barycentrics,
+    float4 frag_position: SV_Position) : SV_Target {
   float4 v0 = GetAttributeAtVertex(attr0, 0);
   float4 v1 = GetAttributeAtVertex(attr0, 1);
   float4 v2 = GetAttributeAtVertex(attr0, 2);
@@ -150,8 +153,10 @@ float4 main(nointerpolation float4 attr0: TEXCOORD0, float3 barycentrics: SV_Bar
   float3 bloom = bloom_texture.SampleLevel(linear_sampler, blur_transform.zw * uv + blur_transform.xy, 0).rgb;
   color = lerp(color, overlay.rgb, overlay.w);
 
-  float3 untonemapped = Post(146u) * color + bloom * CUSTOM_BLOOM;
-  color = ToneMapComposite(untonemapped, Post(0u), lut_texture, linear_sampler);
+  bool vanilla = UseVanilla(frag_position);
+  if (vanilla) color = saturate(color);  // The original's scene copy, see scene_copy_0x62234E9D.
+  float3 untonemapped = Post(146u) * color + bloom * (vanilla ? 1.f : CUSTOM_BLOOM);
+  color = ToneMapComposite(untonemapped, Post(0u), lut_texture, linear_sampler, vanilla);
 
   // The guest target is a BGRA surface viewed as RGBA: the game writes channels reversed.
   return float4(color.bgr, 1.f);
