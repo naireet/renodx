@@ -24,6 +24,7 @@ float4 main(
   float3 vanilla = frame.rgb + lens * float3(0.199951171875f, 0.0799560546875f, 0.03997802734375f) + grain * grain_strength;
 
   if (DEBUG_MODE == 1.f) return float4(1.f, 0.f, 0.f, 1.f);
+  if (DEBUG_MODE == 3.f) return float4(frame.a < 1.f ? 1.f : 0.f, saturate(frame.a - 1.f), frame.a >= 1.f ? 0.25f : 0.f, 1.f);
   // Alpha below 1: the post effects ran K2XPC's other path (ORIGINAL post resolution, an unknown graph). The image is then
   // the vanilla premultiplied overlay, so keep the vanilla blend.
   if (frame.a < 1.f) return float4(vanilla, frame.a);

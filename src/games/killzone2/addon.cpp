@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 #include <deps/imgui/imgui.h>
@@ -24,7 +25,6 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "./shared.h"
-#include "./utils/shader_hotswap.hpp"
 
 namespace {
 
@@ -173,7 +173,7 @@ extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX for
 
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
-    case DLL_PROCESS_ATTACH:
+    case DLL_PROCESS_ATTACH: {
       if (!reshade::register_addon(h_module)) return FALSE;
 
       renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
@@ -199,18 +199,48 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           .new_format = reshade::api::format::r16g16b16a16_float,
           .usage_include = reshade::api::resource_usage::unordered_access,
       });
-      // The front buffer (B8G8R8A8, back buffer size) shares its format and size with the G-buffer, whose normals are read
-      // through an R16G16 view: upgrade it only where the compose (0x9D4CF431) draws into it.
-      renodx_custom::utils::shader_hotswap::targets.clear();
-      for (int i = 0; i < 2; ++i) {
-        renodx_custom::utils::shader_hotswap::targets.push_back({
-            .old_format = reshade::api::format::b8g8r8a8_typeless,
-            .new_format = reshade::api::format::r16g16b16a16_float,
-            .shader_hash = 0x9D4CF431,
-            .use_resource_view_cloning = true,
-            .ignore_reset = true,
-            .usage_include = reshade::api::resource_usage::render_target,
-        });
+      // The front buffer (B8G8R8A8, picture size, one sample): the compose and the HUD draw into it and K2XPC blits it to the
+      // screen. It is upgraded when created, not cloned later: a clone promoted mid-game left the scene copies in the original
+      // and showed a stale frame (2026-12-26). K2XPC creates it at its first flip, before the swap chain exists, so the rule is
+      // pinned to the picture height from port_settings.txt; a second rule on the back buffer catches surfaces made again after
+      // a resolution change. The G-buffer shares format and size but has two samples except at MSAA OFF, which stays SDR.
+      int picture_height = 0;
+      int msaa = 0;
+      {
+        int argument_count = 0;
+        LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
+        auto user_folder = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "userdata";
+        if (arguments != nullptr && argument_count >= 3 && std::wstring_view(arguments[1]).substr(0, 2) != L"--") {
+          user_folder = arguments[2];
+        }
+        if (arguments != nullptr) LocalFree(arguments);
+        std::ifstream port_settings(user_folder / "port_settings.txt");
+        std::string key;
+        int value = 0;
+        while (port_settings >> key >> value) {
+          if (key == "resolution") picture_height = value;
+          if (key == "msaa") msaa = value;
+        }
+        if (const char* height = std::getenv("KZ_HEIGHT"); height != nullptr) picture_height = std::atoi(height);
+        if (picture_height == 0) picture_height = GetSystemMetrics(SM_CYSCREEN);
+      }
+      reshade::log::message(reshade::log::level::info,
+                            ("killzone2: picture height " + std::to_string(picture_height) + ", msaa " + std::to_string(msaa)).c_str());
+      if (msaa == 1) {
+        reshade::log::message(reshade::log::level::warning, "killzone2: MSAA OFF: the front buffer can't be told from the G-buffer, so HDR is off.");
+      } else {
+        constexpr auto ANY = renodx::utils::resource::ResourceUpgradeInfo::ANY;
+        constexpr auto BACK_BUFFER = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER;
+        for (const int16_t height : {static_cast<int16_t>(picture_height), BACK_BUFFER}) {
+          renodx::mods::swapchain::resource_upgrade_infos.push_back({
+              .old_format = reshade::api::format::b8g8r8a8_typeless,
+              .new_format = reshade::api::format::r16g16b16a16_float,
+              .dimensions = {.width = ANY, .height = height, .depth = ANY},
+              .min_dimensions = {.width = 1280, .height = 720, .depth = ANY},
+              .usage_include = reshade::api::resource_usage::render_target,
+              .samples = 1,
+          });
+        }
       }
 
       // Vulkan: engine pipelines carry a 64-byte fragment push constant range; append after it.
@@ -221,15 +251,14 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
       break;
+    }
     case DLL_PROCESS_DETACH:
       if (output_mode_hdr != 0.f) {
 #ifndef NDEBUG
         reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
-        renodx_custom::utils::shader_hotswap::UseEarly(fdw_reason);
         renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
         renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
-        renodx_custom::utils::shader_hotswap::UseLate(fdw_reason);
       }
       renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
       reshade::unregister_addon(h_module);
@@ -238,10 +267,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       return TRUE;
   }
 
-  renodx_custom::utils::shader_hotswap::UseEarly(fdw_reason);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
-  renodx_custom::utils::shader_hotswap::UseLate(fdw_reason);
 
   return TRUE;
 }

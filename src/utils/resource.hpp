@@ -198,6 +198,7 @@ struct ResourceUpgradeInfo {
       reshade::api::resource_desc back_buffer_desc,
       reshade::api::resource_usage state = reshade::api::resource_usage::undefined) const {
     if (desc.texture.format != this->old_format) return false;
+    if (this->samples != 0 && desc.texture.samples != this->samples) return false;
     if (this->usage != reshade::api::resource_usage::undefined) {
       if (this->usage != desc.usage) return false;
     }
@@ -268,6 +269,9 @@ struct ResourceUpgradeInfo {
 
   uint32_t counted = 0;
   bool completed = false;
+
+  // 0: any sample count. Lets a rule tell a resolved image from a multisampled one of the same format and size.
+  uint16_t samples = 0;
 };
 
 enum class ResourceUploadSource : uint8_t {
