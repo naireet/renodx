@@ -5,12 +5,19 @@
 
 #define ImTextureID ImU64
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -20,11 +27,15 @@
 #include "../../mods/shader.hpp"
 #include "../../templates/settings.hpp"
 #include "../../utils/date.hpp"
+#include "../../utils/detour.hpp"
+#include "../../utils/hash.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
+#include "../../utils/xenos_spirv.hpp"
+#include "./guest_shaders.h"
 #include "./shared.h"
 
 namespace {
@@ -44,9 +55,24 @@ std::atomic_bool scene_encoded = false;
 // the same list, on the scene without the HUD.
 std::atomic<reshade::api::command_list*> swap_gamma_command_list = nullptr;
 
+// Composites drawn since the last swap gamma pass. With FXAA the recomp runs another pass instead.
+std::atomic_uint32_t composites_since_swap_gamma = 0;
+constexpr uint32_t MAX_COMPOSITES_WITHOUT_SWAP_GAMMA = 64;
+// False while the HUD can't be told from the scene (MSAA or FXAA): the game is then shown as SDR.
+std::atomic_bool hud_separable = true;
+
+// The recomp's own passes, which don't depend on the resolution. The composites are encoded only when all
+// three have turned up and are replaced.
 constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x13CD997Bu;
+std::atomic_bool swap_gamma_found = false;
+std::atomic_bool hud_mask_found = false;
+std::atomic_bool hdr_output_found = false;
+
+// The hashes the edited game shaders are given (see OnCreateShaderModule), whatever the recomp's translation was.
+constexpr uint32_t COMPOSITE_HASH = 0x464D3443u;
+std::atomic_uint32_t edited_composites = 0;
 
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
@@ -60,15 +86,39 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
           const bool first_in_frame = swap_gamma_command_list.exchange(cmd_list) != cmd_list;
           if (first_in_frame) {
             scene_encoded = composite_drawn.exchange(false);
+            composites_since_swap_gamma = 0;
           }
           return scene_encoded.load();
         };
         break;
       default:
-        shader.on_drawn = [](reshade::api::command_list*) { composite_drawn = hdr_swapchain; };
         break;
     }
   }
+  shaders.emplace(
+      COMPOSITE_HASH,
+      renodx::mods::shader::CustomShader{
+          .crc32 = COMPOSITE_HASH,
+          .on_inject = [](reshade::api::command_list* cmd_list) {
+            // Without a temporal upscaler the recomp copies the scene from before the HUD, which the HUD mask
+            // needs, only from a single-sampled front buffer.
+            auto* device = cmd_list->get_device();
+            const auto& render_targets = renodx::utils::swapchain::GetRenderTargets(cmd_list);
+            bool single_sampled = true;
+            if (!render_targets.empty() && render_targets[0].handle != 0u) {
+              const auto resource = device->get_resource_from_view(render_targets[0]);
+              single_sampled = device->get_resource_desc(resource).texture.samples <= 1;
+            }
+            const bool separable = single_sampled && ++composites_since_swap_gamma <= MAX_COMPOSITES_WITHOUT_SWAP_GAMMA;
+            if (hud_separable.exchange(separable) && !separable && hdr_swapchain) {
+              reshade::log::message(reshade::log::level::warning, "fm4: MSAA or post AA is on, the game is shown as SDR.");
+            }
+            const bool encode = hdr_swapchain && separable && swap_gamma_found && hud_mask_found && hdr_output_found;
+            shader_injection.hdr_output = (encode ? 1.f : 0.f);
+            return true;
+          },
+          .on_drawn = [](reshade::api::command_list*) { composite_drawn = shader_injection.hdr_output != 0.f; },
+      });
   return shaders;
 }
 
@@ -131,6 +181,22 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .tint = 0xFF5F5F,
             .is_visible = []() { return !hdr_swapchain; },
         },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Shown as SDR: this version of the recomp has shaders the add-on doesn't know.",
+            .section = "Status",
+            .tint = 0xFF5F5F,
+            .is_visible = []() {
+              return hdr_swapchain && (edited_composites == 0 || !swap_gamma_found || !hdr_output_found);
+            },
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Shown as SDR: MSAA or post AA is on. Set SHOWROOM MSAA, RACE MSAA and POST AA to OFF (F6, GRAPHICS).",
+            .section = "Status",
+            .tint = 0xFF5F5F,
+            .is_visible = []() { return hdr_swapchain && !hud_separable; },
+        },
     },
     renodx::templates::settings::CreateDefaultSettings({
         {"ToneMapType", {.binding = &shader_injection.tone_map_type}},
@@ -189,7 +255,6 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   const auto color_space = swapchain->get_color_space();
   hdr_swapchain = color_space == reshade::api::color_space::extended_srgb_linear
                   || color_space == reshade::api::color_space::hdr10_st2084;
-  shader_injection.hdr_output = hdr_swapchain ? 1.f : 0.f;
   reshade::log::message(reshade::log::level::info,
                         (std::string("fm4: swapchain color space ") + std::to_string(static_cast<uint32_t>(color_space))
                          + (hdr_swapchain ? ", HDR output" : ", SDR output"))
@@ -219,10 +284,75 @@ std::vector<renodx::utils::resource::ResourceUpgradeInfo> resource_upgrade_infos
     },
 };
 
+// VkShaderModuleCreateInfo, so that the add-on doesn't need Vulkan's headers.
+struct ShaderModuleCreateInfo {
+  uint32_t type;
+  const void* next;
+  uint32_t flags;
+  size_t code_size;
+  const uint32_t* code;
+};
+using CreateShaderModule = int32_t(__stdcall*)(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module);
+CreateShaderModule original_create_shader_module = nullptr;
+
+// Edits the game's shaders before ReShade and the driver see them, so the pipelines stay the game's own. The edited
+// code gets a fixed hash, under which RenoDX passes it the settings.
+int32_t __stdcall OnCreateShaderModule(
+    void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module) {
+  const std::span code(create_info->code, create_info->code_size / sizeof(uint32_t));
+  switch (renodx::utils::hash::ComputeCRC32(reinterpret_cast<const uint8_t*>(code.data()), code.size_bytes())) {
+    case SWAP_GAMMA_HASH: swap_gamma_found = true; break;
+    case HUD_MASK_HASH:   hud_mask_found = true; break;
+    case HDR_OUTPUT_HASH: hdr_output_found = true; break;
+    default:              break;
+  }
+
+  renodx::utils::xenos_spirv::GuestShader shader(code);
+  std::vector<uint32_t> edited;
+  if (shader.fingerprint != 0) {
+    const auto composite = std::ranges::lower_bound(fm4::COMPOSITES, shader.fingerprint, {}, &fm4::Composite::fingerprint);
+    if (composite != fm4::COMPOSITES.end() && composite->fingerprint == shader.fingerprint) {
+      const std::span<const uint8_t> tail = __composite_tail;
+      edited = shader.AppendTail(
+          std::span(reinterpret_cast<const uint32_t*>(tail.data()), tail.size() / sizeof(uint32_t)),
+          {.constant_index = composite->constant_index, .register_store = composite->register_store},
+          COMPOSITE_HASH);
+      if (edited.empty()) {
+        reshade::log::message(reshade::log::level::warning, "fm4: a composite isn't as expected, its scenes are shown as SDR.");
+      } else if (++edited_composites == 1) {
+        reshade::log::message(reshade::log::level::info, "fm4: first composite edited.");
+      }
+    }
+  }
+  if (edited.empty()) return original_create_shader_module(device, create_info, allocator, shader_module);
+  auto edited_create_info = *create_info;
+  edited_create_info.code_size = edited.size() * sizeof(uint32_t);
+  edited_create_info.code = edited.data();
+  return original_create_shader_module(device, &edited_create_info, allocator, shader_module);
+}
+
 void OnInitDevice(reshade::api::device* device) {
   const bool upgrades_set = renodx::utils::resource::upgrade::SetUpgradeInfos(device, resource_upgrade_infos);
   reshade::log::message(upgrades_set ? reshade::log::level::info : reshade::log::level::error,
                         upgrades_set ? "fm4: HDR stand-in upgrade armed." : "fm4: HDR stand-in upgrade not set.");
+
+  if (device->get_api() != reshade::api::device_api::vulkan || original_create_shader_module != nullptr) return;
+  const auto get_device_proc_address = reinterpret_cast<void*(__stdcall*)(void*, const char*)>(
+      GetProcAddress(reshade::internal::get_reshade_module_handle(), "vkGetDeviceProcAddr"));
+  if (get_device_proc_address == nullptr) {
+    reshade::log::message(reshade::log::level::error, "fm4: ReShade has no vkGetDeviceProcAddr, the game is shown as SDR.");
+    return;
+  }
+  original_create_shader_module = reinterpret_cast<CreateShaderModule>(
+      get_device_proc_address(reinterpret_cast<void*>(device->get_native()), "vkCreateShaderModule"));
+  try {
+    renodx::utils::detour::Install(std::array{
+        renodx::utils::detour::Function(&original_create_shader_module, &OnCreateShaderModule),
+    });
+  } catch (const std::exception& error) {
+    original_create_shader_module = nullptr;
+    reshade::log::message(reshade::log::level::error, (std::string("fm4: shader hook failed: ") + error.what()).c_str());
+  }
 }
 
 // Test aid: with a <exe dir>\renodx-dev folder present at launch, fm4-override.ini in it (Key=value
@@ -273,6 +403,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       break;
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+      if (original_create_shader_module != nullptr) {
+        renodx::utils::detour::Uninstall(std::array{
+            renodx::utils::detour::Function(
+                &original_create_shader_module, &OnCreateShaderModule,
+                renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE),
+        });
+      }
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       reshade::unregister_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);

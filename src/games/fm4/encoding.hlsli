@@ -3,7 +3,7 @@
 
 // The recomp carries the frame from the game's composite to the presenter through 10-bit UNORM
 // surfaces and guest memory (resolves, DLSS, the swap texture, the guest output), so no float format
-// survives. The composites (include/composite.glsl, keep in sync) store the scene in that range: the
+// survives. The composites (composite_tail.frag.vk.glsl, keep in sync) store the scene in that range: the
 // game's own gamma 2.0 code unchanged up to FM4_CODE_KNEE, then log2 steps up to FM4_LINEAR_MAX times
 // SDR white. Codes below the knee stay vanilla, so translucent HUD and the guest's gamma ramp work as
 // in the original.

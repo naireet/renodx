@@ -11,13 +11,13 @@ front buffer (`k_2_10_10_10`) is resolved through guest memory, gamma-ramped int
 (`A2B10G10R10`), upscaled (DLSS/FSR) and painted. No float format survives that path, so resource
 upgrades alone can't carry HDR. Instead:
 
-1. **Composites** (`composite_*`): the game's last scene pass, with one shader for races and others with
-   depth of field (showroom, pre-race fly-by). All of them do scene² + bloom² × exposure → Hable → 3D
-   LUT → matrix → `sqrt`, clipping at SDR white. The replacements are the vanilla shaders plus one call
-   (`include/composite.glsl`): the curve is kept, and light is added on top of it from half of the
-   track's white point, slowly at first. The tracks' shoulders are strong (`filmicTone` in the disc's
-   `Media\tracks\*\TrackSettings.xml`): sunlit asphalt at half the white point already shows at 90 % of
-   SDR white, so continuing the curve's middle slope, as the first 0.4.0 version did, made it glare.
+1. **Composites**: the game's last scene pass, one shader for races and two with depth of field (paint
+   showroom, pre-race fly-by). All of them do scene² + bloom² × exposure → Hable → 3D LUT → matrix →
+   `sqrt`, clipping at SDR white. The add-on edits the recomp's own SPIR-V when the shader is created and
+   runs `composite_tail.frag.vk.glsl` at its end: the curve is kept, and light is added on top of it from
+   half of the track's white point, slowly at first. The tracks' shoulders are strong (`filmicTone` in the
+   disc's `Media\tracks\*\TrackSettings.xml`): sunlit asphalt at half the white point already shows at 90 %
+   of SDR white, so continuing the curve's middle slope, as the first 0.4.0 version did, made it glare.
 2. **Encoding** (`encoding.hlsli`): codes up to 0.8 are the game's own; the range above holds log2 steps
    up to 16× SDR white. The pixel's alpha is set to 1/3 as a marker (`marker.hlsli`).
 3. **Swap gamma** (`swap_gamma_0x0D4A3B76`) and **HUD mask** (`hud_mask_0xE604A6D1`), the recomp's host
@@ -29,6 +29,12 @@ upgrades alone can't carry HDR. Instead:
    inverse-tone-map SDR): decodes the scene, applies the grading sliders and rolls off to Peak
    Brightness. The HUD and host menus (F6) stay SDR at UI Brightness. The presenter's 8-bit stand-in
    image is upgraded to RGBA16F so the 10-bit codes reach it intact.
+
+
+The game's shaders are recognized by what their microcode does with its constants and registers
+(`utils/xenos_spirv.hpp`, table in `guest_shaders.h`), not by a hash of the translation, which depends on
+the resolution scale. Edited shaders get a fixed hash, under which RenoDX passes them the settings.
+Anything unknown stays the game's own and is shown as SDR.
 
 The design is shared with `fh1ri` (Forza Horizon ReImagined). With an SDR swapchain (Windows HDR off) the composites stay vanilla.
 
@@ -49,21 +55,25 @@ SDR reference.
 
 ## Known limits
 
+- HDR needs SHOWROOM MSAA, RACE MSAA and POST AA off when no temporal upscaler (DLSS, FSR 2-4) runs, which
+  is also the case where the resolution scale is larger than the screen. Otherwise the recomp can't tell
+  the HUD from the scene, and the add-on shows SDR.
 - 2D menus stay SDR. The car picture in the car selection menu looks like a composite render shown as SDR,
   so its brightest highlights are probably dimmer than in the original (whites near 130 of 200 nits).
 - During fades (fly-by camera cuts) highlights drop to the SDR range, as the fade counts as HUD.
 - No vignette slider.
-- With FXAA instead of an upscaler the recomp uses another swap gamma variant (not replaced): frames
-  without a HUD (fly-bys) then show at UI decode.
 
-## Recapturing hashes after a recomp update
+## After a recomp update
 
-Hashes only change when the SDK's translator or its host shaders do: compare the SDK revisions
-(`config\release-toolchain.json`, `sdk.revision`) first. 0.3.3 → 0.4.0 changed neither.
+The game's shaders are found by their microcode, so only a change in how the SDK translates constants and
+registers matters. The host passes (swap gamma, HUD mask, HDR output) are matched by hash: compare the SDK
+revisions (`config\release-toolchain.json`, `sdk.revision`) first. 0.3.3 → 0.4.0 changed neither.
 
-1. Start the game with `--dump_shaders=<dir>` and wait for the title screen: the shader warm-up writes
-   every translation the shader cache knows. The CRC32 of a file is its ReShade hash.
-2. Delete `composite_*.glsl` and run `python tools/gen_composites.py <dir>`.
+1. Translations, without starting the game: `tools/translate.cpp`, built against the SDK's sources and
+   prebuilt libraries, turns the shader cache (`shaders\shareable\*.xsh`, `*.xpso`) into the files that
+   `--dump_shaders` would write, at any resolution scale.
+2. `tools/find_guest_shaders.py` writes `guest_shaders.h` from them, `tools/inspect_guest_shaders.cpp` runs
+   the add-on's own code over them.
 3. Host passes, offline: look for `HdrOutputConstants` in `rexruntime.dll` and `HdrHudMaskConstants` in
    `rexgpu-fh1.dll`.
 4. **DevKit: only snapshots and decompiles.** Resource probes stall a present past 250 ms; the recomp
@@ -86,6 +96,6 @@ A ×3 at 3 s (intro cameras) → race with HUD.
 ## Verification (manual)
 
 Build `fm4` (`build\Release\renodx-fm4.addon64`), deploy next to `fm4_static_recomp.exe`, start
-with `present_hdr = true`. ReShade.log should list `replacing 0x...` for the hashes in the file names and
-`fm4: swapchain color space 2, HDR output`. In a race the sky and sun reflections exceed UI white,
+with `present_hdr = true`. ReShade.log should list `fm4: first composite edited.`
+and `fm4: swapchain color space 2, HDR output`. In a race the sky and sun reflections exceed UI white,
 the HUD sits at UI Brightness, and Tone Mapper Vanilla reproduces the SDR picture.
