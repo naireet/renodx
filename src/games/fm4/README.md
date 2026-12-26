@@ -30,6 +30,8 @@ upgrades alone can't carry HDR. Instead:
    Brightness. The HUD and host menus (F6) stay SDR at UI Brightness. The presenter's 8-bit stand-in
    image is upgraded to RGBA16F so the 10-bit codes reach it intact.
 
+5. **Road Reflection**: every road surface shader (road, painted lines, edges, shoulders) adds
+   reflection × `TimeGain.w` to the diffuse light. The add-on multiplies that component by the slider.
 
 The game's shaders are recognized by what their microcode does with its constants and registers
 (`utils/xenos_spirv.hpp`, table in `guest_shaders.h`), not by a hash of the translation, which depends on
@@ -61,7 +63,8 @@ SDR reference.
 - 2D menus stay SDR. The car picture in the car selection menu looks like a composite render shown as SDR,
   so its brightest highlights are probably dimmer than in the original (whites near 130 of 200 nits).
 - During fades (fly-by camera cuts) highlights drop to the SDR range, as the fade counts as HUD.
-- No vignette slider.
+- One high-detail road shader isn't in the recomp's shader list and keeps its full reflection. No vignette
+  slider.
 
 ## After a recomp update
 
@@ -96,6 +99,6 @@ A ×3 at 3 s (intro cameras) → race with HUD.
 ## Verification (manual)
 
 Build `fm4` (`build\Release\renodx-fm4.addon64`), deploy next to `fm4_static_recomp.exe`, start
-with `present_hdr = true`. ReShade.log should list `fm4: first composite edited.`
-and `fm4: swapchain color space 2, HDR output`. In a race the sky and sun reflections exceed UI white,
+with `present_hdr = true`. ReShade.log should list `fm4: first composite edited.`,
+`fm4: first road surface edited.` and `fm4: swapchain color space 2, HDR output`. In a race the sky and sun reflections exceed UI white,
 the HUD sits at UI Brightness, and Tone Mapper Vanilla reproduces the SDR picture.

@@ -28,7 +28,7 @@ struct ShaderInjectData {
   float highlight_range;
   float hdr_output;
   float injection_valid;
-  float padding;
+  float road_reflection;  // Read by the edited road surface shaders (utils/xenos_spirv.hpp).
 };
 
 #ifndef __cplusplus

@@ -61,6 +61,8 @@ constexpr uint32_t MAX_COMPOSITES_WITHOUT_SWAP_GAMMA = 64;
 // False while the HUD can't be told from the scene (MSAA or FXAA): the game is then shown as SDR.
 std::atomic_bool hud_separable = true;
 
+float road_reflection_setting = 0.5f;
+
 // The recomp's own passes, which don't depend on the resolution. The composites are encoded only when all
 // three have turned up and are replaced.
 constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
@@ -72,7 +74,9 @@ std::atomic_bool hdr_output_found = false;
 
 // The hashes the edited game shaders are given (see OnCreateShaderModule), whatever the recomp's translation was.
 constexpr uint32_t COMPOSITE_HASH = 0x464D3443u;
+constexpr uint32_t ROAD_SURFACE_HASH = 0x464D3452u;
 std::atomic_uint32_t edited_composites = 0;
+std::atomic_uint32_t edited_road_surfaces = 0;
 
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
@@ -119,6 +123,16 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
           },
           .on_drawn = [](reshade::api::command_list*) { composite_drawn = shader_injection.hdr_output != 0.f; },
       });
+  shaders.emplace(
+      ROAD_SURFACE_HASH,
+      renodx::mods::shader::CustomShader{
+          .crc32 = ROAD_SURFACE_HASH,
+          .on_inject = [](reshade::api::command_list*) {
+            const bool vanilla = !hdr_swapchain || shader_injection.tone_map_type == 0.f;
+            shader_injection.road_reflection = (vanilla ? 1.f : road_reflection_setting);
+            return true;
+          },
+      });
   return shaders;
 }
 
@@ -129,6 +143,7 @@ void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
       {"HighlightRange", 100.f},
+      {"RoadReflection", 50.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
       {"ColorGradeShadows", 50.f},
@@ -145,6 +160,7 @@ void ApplyBrighterLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
       {"HighlightRange", 100.f},
+      {"RoadReflection", 50.f},
       {"ColorGradeExposure", 1.25f},
       {"ColorGradeHighlights", 50.f},
       {"ColorGradeShadows", 55.f},
@@ -224,6 +240,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .parse = [](float value) { return value * 0.01f; },
         },
         new renodx::utils::settings::Setting{
+            .key = "RoadReflection",
+            .binding = &road_reflection_setting,
+            .default_value = 50.f,
+            .label = "Road Reflection",
+            .section = "Color Grading",
+            .tooltip = "Strength of the sun and sky reflection on roads, their lines and shoulders. 100 is the game's own.",
+            .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+            .parse = [](float value) { return value * 0.01f; },
+        },
+        new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
             .section = "About",
@@ -235,6 +261,7 @@ void OnPresetOff() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 0.f},
       {"HighlightRange", 100.f},
+      {"RoadReflection", 100.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
       {"ColorGradeShadows", 50.f},
@@ -311,6 +338,7 @@ int32_t __stdcall OnCreateShaderModule(
   std::vector<uint32_t> edited;
   if (shader.fingerprint != 0) {
     const auto composite = std::ranges::lower_bound(fm4::COMPOSITES, shader.fingerprint, {}, &fm4::Composite::fingerprint);
+    const auto road_surface = std::ranges::lower_bound(fm4::ROAD_SURFACES, shader.fingerprint, {}, &fm4::RoadSurface::fingerprint);
     if (composite != fm4::COMPOSITES.end() && composite->fingerprint == shader.fingerprint) {
       const std::span<const uint8_t> tail = __composite_tail;
       edited = shader.AppendTail(
@@ -321,6 +349,15 @@ int32_t __stdcall OnCreateShaderModule(
         reshade::log::message(reshade::log::level::warning, "fm4: a composite isn't as expected, its scenes are shown as SDR.");
       } else if (++edited_composites == 1) {
         reshade::log::message(reshade::log::level::info, "fm4: first composite edited.");
+      }
+    } else if (road_surface != fm4::ROAD_SURFACES.end() && road_surface->fingerprint == shader.fingerprint) {
+      constexpr uint32_t W = 3;
+      edited = shader.ScaleConstant(
+          road_surface->constant_index, W, offsetof(ShaderInjectData, road_reflection), ROAD_SURFACE_HASH);
+      if (edited.empty()) {
+        reshade::log::message(reshade::log::level::warning, "fm4: a road surface isn't as expected, it stays vanilla.");
+      } else if (++edited_road_surfaces == 1) {
+        reshade::log::message(reshade::log::level::info, "fm4: first road surface edited.");
       }
     }
   }
