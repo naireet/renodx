@@ -5,14 +5,20 @@
 
 #define ImTextureID ImU64
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <span>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -22,11 +28,14 @@
 #include "../../mods/shader.hpp"
 #include "../../templates/settings.hpp"
 #include "../../utils/date.hpp"
+#include "../../utils/detour.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
+#include "../../utils/xenos_spirv.hpp"
+#include "./guest_shaders.h"
 #include "./shared.h"
 
 namespace {
@@ -43,14 +52,29 @@ bool hdr_swapchain = false;
 std::atomic_bool composite_drawn = false;
 std::atomic_bool scene_encoded = false;
 
+// The composites encode only while the passes that undo it are known to run; otherwise the frame stays
+// the game's SDR picture. Some settings use another swap gamma shader (FXAA), and with some output
+// sizes the recomp takes its HUD-less snapshot but skips the HUD mask, as their sizes differ.
+constexpr uint32_t MAX_COMPOSITES_PER_FRAME = 8;
+constexpr uint32_t MAX_MISSED_HUD_MASKS = 3;
+std::atomic_uint32_t composites_since_swap_gamma = MAX_COMPOSITES_PER_FRAME;
+std::atomic_uint32_t missed_hud_masks = MAX_MISSED_HUD_MASKS;
+std::atomic_bool hud_snapshot_taken = false;
+std::atomic_bool hud_mask_expected = false;
+
 // The recomp's host passes, shared with FM4's (ShiftGlue) build of the same presenter.
 constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x4EFBC028u;
 
+// The hashes the game's own shaders are given when they are created (OnCreateShaderModule): the recomp's
+// translation, and so its hash, depends on the render scale.
+constexpr uint32_t COMPOSITE_HASH = 0x46483143u;
+constexpr uint32_t MOVIE_DECODE_HASH = 0x4648314Du;
+std::atomic_uint32_t edited_composites = 0;
+
 // Full-screen SDR movies (main menu, cutscenes) are drawn over the composited scene. The guest's YCbCr
-// decode runs for every new movie frame; these are its two translations.
-constexpr uint32_t MOVIE_DECODE_HASHES[] = {0x85ACCA9Eu, 0x8ED3C2A1u};
+// decode runs for every new movie frame.
 constexpr auto MOVIE_TIMEOUT = std::chrono::seconds(1);
 std::atomic<std::chrono::steady_clock::time_point> last_movie_decode = std::chrono::steady_clock::time_point{};
 
@@ -59,6 +83,7 @@ std::atomic_uint32_t composite_count = 0;
 std::atomic_uint32_t movie_decode_count = 0;
 std::atomic_uint32_t encoded_frame_count = 0;
 std::atomic_uint32_t sdr_frame_count = 0;
+
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
   for (auto& [hash, shader] : shaders) {
@@ -67,6 +92,10 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         break;
       case SWAP_GAMMA_HASH:
         shader.on_replace = [](reshade::api::command_list*) {
+          composites_since_swap_gamma = 0;
+          if (hud_mask_expected.exchange(hud_snapshot_taken.exchange(false)) && missed_hud_masks < MAX_MISSED_HUD_MASKS) {
+            ++missed_hud_masks;
+          }
           const bool movie = std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT;
           scene_encoded = composite_drawn.exchange(false) && !movie;
           if (scene_encoded) {
@@ -78,28 +107,43 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         };
         break;
       case HUD_MASK_HASH:
-        shader.on_replace = [](reshade::api::command_list*) { return hdr_swapchain && !scene_encoded; };
+        shader.on_replace = [](reshade::api::command_list*) {
+          hud_mask_expected = false;
+          missed_hud_masks = 0;
+          return hdr_swapchain && !scene_encoded;
+        };
         break;
       default:
-        shader.on_drawn = [](reshade::api::command_list*) {
-          composite_drawn = hdr_swapchain;
-          ++composite_count;
-        };
         break;
     }
   }
 
-  // Watched only, never replaced.
-  for (const auto hash : MOVIE_DECODE_HASHES) {
-    shaders[hash] = {
-        .crc32 = hash,
-        .on_replace = [](reshade::api::command_list*) { return false; },
-        .on_drawn = [](reshade::api::command_list*) {
-          last_movie_decode = std::chrono::steady_clock::now();
-          ++movie_decode_count;
-        },
-    };
-  }
+  // The game's composites, already edited: this only passes them the settings.
+  shaders[COMPOSITE_HASH] = {
+      .crc32 = COMPOSITE_HASH,
+      .on_draw = [](reshade::api::command_list*) {
+        const bool swap_gamma_known = composites_since_swap_gamma < MAX_COMPOSITES_PER_FRAME;
+        if (swap_gamma_known) {
+          ++composites_since_swap_gamma;
+        } else {
+          scene_encoded = false;
+        }
+        const bool encode = hdr_swapchain && swap_gamma_known && missed_hud_masks < MAX_MISSED_HUD_MASKS;
+        shader_injection.hdr_output = (encode ? 1.f : 0.f);
+        composite_drawn = encode;
+        ++composite_count;
+        return true;
+      },
+  };
+  // Watched only.
+  shaders[MOVIE_DECODE_HASH] = {
+      .crc32 = MOVIE_DECODE_HASH,
+      .on_replace = [](reshade::api::command_list*) { return false; },
+      .on_drawn = [](reshade::api::command_list*) {
+        last_movie_decode = std::chrono::steady_clock::now();
+        ++movie_decode_count;
+      },
+  };
   return shaders;
 }
 
@@ -198,11 +242,29 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   const auto color_space = swapchain->get_color_space();
   hdr_swapchain = color_space == reshade::api::color_space::extended_srgb_linear
                   || color_space == reshade::api::color_space::hdr10_st2084;
-  shader_injection.hdr_output = hdr_swapchain ? 1.f : 0.f;
   reshade::log::message(reshade::log::level::info,
                         (std::string("fh1ri: swapchain color space ") + std::to_string(static_cast<uint32_t>(color_space))
                          + (hdr_swapchain ? ", HDR output" : ", SDR output"))
                             .c_str());
+}
+
+// The recomp's copy of the front buffer before the HUD, the only 10-bit image it just copies to and samples.
+bool OnCopyTextureRegion(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    uint32_t source_subresource,
+    const reshade::api::subresource_box* source_box,
+    reshade::api::resource dest,
+    uint32_t dest_subresource,
+    const reshade::api::subresource_box* dest_box,
+    reshade::api::filter_mode filter) {
+  const auto desc = cmd_list->get_device()->get_resource_desc(dest);
+  if (desc.type == reshade::api::resource_type::texture_2d
+      && desc.texture.format == reshade::api::format::r10g10b10a2_unorm
+      && desc.usage == (reshade::api::resource_usage::copy_dest | reshade::api::resource_usage::shader_resource)) {
+    hud_snapshot_taken = true;
+  }
+  return false;
 }
 
 // The presenter's HDR stand-in (B8G8R8A8 at the swapchain's size, written through a UNORM view and
@@ -228,10 +290,68 @@ std::vector<renodx::utils::resource::ResourceUpgradeInfo> resource_upgrade_infos
     },
 };
 
+// VkShaderModuleCreateInfo.
+struct ShaderModuleCreateInfo {
+  uint32_t type;
+  const void* next;
+  uint32_t flags;
+  size_t code_size;
+  const uint32_t* code;
+};
+using CreateShaderModule = int32_t(__stdcall*)(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module);
+CreateShaderModule original_create_shader_module = nullptr;
+
+// Edits the game's shaders before ReShade and the driver see them, so the pipelines stay the game's own.
+int32_t __stdcall OnCreateShaderModule(
+    void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module) {
+  renodx::utils::xenos_spirv::GuestShader shader(std::span(create_info->code, create_info->code_size / sizeof(uint32_t)));
+  std::vector<uint32_t> edited;
+  if (shader.fingerprint == fh1ri::MOVIE_DECODE) {
+    edited = shader.WithHash(MOVIE_DECODE_HASH);
+  } else if (shader.fingerprint != 0) {
+    const auto composite = std::ranges::lower_bound(fh1ri::COMPOSITES, shader.fingerprint, {}, &fh1ri::Composite::fingerprint);
+    if (composite != fh1ri::COMPOSITES.end() && composite->fingerprint == shader.fingerprint) {
+      const std::span<const uint8_t> tail = __composite_tail;
+      edited = shader.AppendTail(
+          std::span(reinterpret_cast<const uint32_t*>(tail.data()), tail.size() / sizeof(uint32_t)),
+          {.constant_index = composite->constant_index, .register_store = composite->register_store},
+          COMPOSITE_HASH);
+      if (edited.empty()) {
+        reshade::log::message(reshade::log::level::warning, "fh1ri: a composite isn't as expected, its scenes are shown as SDR.");
+      } else {
+        ++edited_composites;
+      }
+    }
+  }
+  if (edited.empty()) return original_create_shader_module(device, create_info, allocator, shader_module);
+  auto edited_create_info = *create_info;
+  edited_create_info.code_size = edited.size() * sizeof(uint32_t);
+  edited_create_info.code = edited.data();
+  return original_create_shader_module(device, &edited_create_info, allocator, shader_module);
+}
+
 void OnInitDevice(reshade::api::device* device) {
   const bool upgrades_set = renodx::utils::resource::upgrade::SetUpgradeInfos(device, resource_upgrade_infos);
   reshade::log::message(upgrades_set ? reshade::log::level::info : reshade::log::level::error,
                         upgrades_set ? "fh1ri: HDR stand-in upgrade armed." : "fh1ri: HDR stand-in upgrade not set.");
+
+  if (device->get_api() != reshade::api::device_api::vulkan || original_create_shader_module != nullptr) return;
+  const auto get_device_proc_address = reinterpret_cast<void*(__stdcall*)(void*, const char*)>(
+      GetProcAddress(reshade::internal::get_reshade_module_handle(), "vkGetDeviceProcAddr"));
+  if (get_device_proc_address == nullptr) {
+    reshade::log::message(reshade::log::level::error, "fh1ri: ReShade has no vkGetDeviceProcAddr, the game is shown as SDR.");
+    return;
+  }
+  original_create_shader_module = reinterpret_cast<CreateShaderModule>(
+      get_device_proc_address(reinterpret_cast<void*>(device->get_native()), "vkCreateShaderModule"));
+  try {
+    renodx::utils::detour::Install(std::array{
+        renodx::utils::detour::Function(&original_create_shader_module, &OnCreateShaderModule),
+    });
+  } catch (const std::exception& error) {
+    original_create_shader_module = nullptr;
+    reshade::log::message(reshade::log::level::error, std::format("fh1ri: shader hook failed: {}", error.what()).c_str());
+  }
 }
 
 // Test aid: with a <exe dir>\renodx-dev folder present at launch, fh1ri-override.ini in it (Key=value
@@ -249,8 +369,8 @@ void OnPresentDevOverride(
   if (frame % 600 == 0) {
     reshade::log::message(
         reshade::log::level::info,
-        std::format("fh1ri: composites {}, movie decodes {}, encoded frames {}, SDR frames {}",
-                    composite_count.exchange(0), movie_decode_count.exchange(0),
+        std::format("fh1ri: composites edited {}, drawn {}, movie decodes {}, encoded frames {}, SDR frames {}",
+                    edited_composites.load(), composite_count.exchange(0), movie_decode_count.exchange(0),
                     encoded_frame_count.exchange(0), sdr_frame_count.exchange(0))
             .c_str());
   }
@@ -290,7 +410,15 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       break;
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+      if (original_create_shader_module != nullptr) {
+        renodx::utils::detour::Uninstall(std::array{
+            renodx::utils::detour::Function(
+                &original_create_shader_module, &OnCreateShaderModule,
+                renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE),
+        });
+      }
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+      reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
       break;
   }
@@ -305,6 +433,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
+    reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     std::error_code error;
     if (std::filesystem::is_directory(renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev", error)) {
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);

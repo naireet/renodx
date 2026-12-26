@@ -1,19 +1,21 @@
 # Forza Horizon (ReImagined static recomp)
 
 RenoDX HDR for [ForzaHorizon1-ReImagined](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined)
-**0.5.0** (Vulkan, xenos plugin). Hashes are tied to that build and to the scene's render scale (see
-[Recapturing hashes](#recapturing-hashes)).
+**0.5.0** (Vulkan, xenos plugin). Works at any output resolution, render scale and upscaler, except where
+[Known limits](#known-limits) says so.
 
 ## How it works
 
 The recomp's own HDR expands the game's tone-mapped SDR picture. This add-on takes the light above
 SDR white from before the game's tone map instead.
 
-1. **Composites** (`composite_*`): the game's `BloomTonemap` pass, with one shader per combination of
-   motion blur, depth of field and vignette. All of them do scene² + bloom² × exposure → Hable →
-   colour grading LUT → matrix → `sqrt`, clipping at SDR white. The replacements are the vanilla
-   shaders plus one call (`include/composite.glsl`): above half of SDR white the Hable curve
-   continues along its tangent, and the graded colour is scaled by extended / vanilla.
+1. **Composites** (`composite_tail.frag.vk.glsl`): the game's `BloomTonemap` pass, with one shader per
+   combination of motion blur, depth of field, vignette and photo mode. All of them do scene² + bloom² ×
+   exposure → Hable → colour grading LUT → matrix → `sqrt`, clipping at SDR white. The add-on doesn't
+   replace them: it adds code to the end of the game's own shader when the recomp creates it
+   (`utils/xenos_spirv.hpp`). Above half of SDR white the Hable curve continues along its tangent, and the
+   graded colour is scaled by extended / vanilla. The shaders are recognised by what their microcode does
+   (`guest_shaders.h`), because the recomp's translation changes with the render scale.
 2. **Encoding** (`encoding.hlsli`): the frame stays 10-bit UNORM from there to the presenter (DLSS
    runs after the tone map, before the HUD). Codes up to 0.8 are the game's own; the range above holds
    log2 steps up to 12× SDR white. FM4's add-on scales the whole range instead, which needs a marker
@@ -40,23 +42,27 @@ shadows) are there to taste.
 
 ## Known limits
 
-- The composites' hashes belong to a 2x scene raster (4K output with DLSS Quality). Another DLSS mode or
-  resolution can translate them differently; the game then shows plain SDR at UI Brightness.
-- Not replaced, shown as SDR: the vignette-only composite and the photo mode ones (never seen in a
-  capture; the generator knows them).
+- **Plain SDR at UI Brightness:** 1080p output with an upscaler or a separate anti-aliasing method (the
+  recomp skips its HUD mask there, since its copy of the frame has another size), FXAA, and the watermarked
+  depth of field and vignette composite. The add-on goes by which passes run, not by the settings, so the
+  first few frames after a live change can be wrong.
+- The size of the display doesn't matter: the output resolution is the recomp's setting.
 - The brightest value the encoding holds is about 15x Game Brightness (1770 nits at 200 / peak 2300).
 - The recomp's calibration patterns and SDR / HDR compare split are gone.
 
-## Recapturing hashes
+## Finding the shaders again
 
-1. Start the game with `--dump_shaders=<dir>` and wait for the title screen: the shader warm-up
-   writes every translation the shader cache knows. The CRC32 of a file is its ReShade hash. The scene and
-   the UI have separate translators that write the same file names, so UI shaders are overwritten; the
-   composites are scene shaders.
-2. Delete `composite_*.glsl` and run `python tools/gen_composites.py <dir>`. It finds the composites by
-   microcode hash, which doesn't change with the recomp.
-3. Host passes, offline: look for `HdrOutputConstants` in `rexruntime.dll` and `HdrHudMaskConstants` in
-   `rexgpu-xenos.dll`.
+The composites' fingerprints change only if the recomp changes how it translates arithmetic. If they stop
+being found (`renodx-dev` log line "composites edited 0"):
+
+1. Dump the translations with `--dump_shaders=<dir>`, or offline with FM4's `tools/translate.cpp` built against
+   the recomp's SDK. The microcode hashes in the file names stay the same: `5F479FC40AE93B66` base,
+   `1C1BE0F19C0026A9` vignette, `FCC1E477D4363AF8` blur, `614588022744BF6B` blur and vignette,
+   `9AAEF9B81D19D203` depth of field, `C786F39CB12D40FE` depth of field and vignette, `BE68941FE000AD11` photo
+   mode, `54EC858F9FD8B3B8` photo mode and vignette, `31511D87CC0C94B9` movie decode. Of the game's own pixel
+   shaders, only the composites read a 3D texture at fetch slot 7.
+2. Host passes, offline: look for `HdrOutputConstants` in `rexruntime.dll` and `HdrHudMaskConstants` in
+   `rexgpu-xenos.dll`. They get the size as a push constant, so their hashes don't depend on it.
 
 ## Automation
 

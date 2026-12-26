@@ -3,7 +3,7 @@
 
 // The recomp carries the frame from the game's composite to the presenter in 10-bit UNORM (EDRAM,
 // DLSS output, resolve, swap texture, guest output), so no float survives. The composites
-// (include/composite.glsl, keep in sync) store the scene in that range: the game's own gamma 2.0
+// (composite_tail.frag.vk.glsl, keep in sync) store the scene in that range: the game's own gamma 2.0
 // code unchanged up to FH1_CODE_KNEE, then log2 steps up to FH1_LINEAR_MAX times SDR white. Codes
 // below the knee stay vanilla, so translucent HUD and the guest's gamma ramp work as before.
 static const float FH1_CODE_KNEE = 0.8f;

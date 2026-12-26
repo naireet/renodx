@@ -2,7 +2,7 @@
 #define SRC_GAMES_FH1RI_SHARED_H_
 
 // Vulkan push constants carry the injection. The recomp's guest pipelines have none, so the
-// composites' injection starts at 0 (include/composite.glsl mirrors the offsets it reads). The
+// composites' injection starts at 0 (composite_tail.frag.vk.glsl mirrors the offsets it reads). The
 // presenter's HDR output pass already uses bytes 0-63, so its replacement starts at 64.
 #ifndef PUSH_CONSTANTS_OFFSET
 #define PUSH_CONSTANTS_OFFSET 0
