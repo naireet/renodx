@@ -1,6 +1,6 @@
 #version 450
 // Bayonetta 3 tonemap stage (B3-Express 0.5.0, translated guest shader, decompiled with spirv-cross).
-// Vanilla maths verbatim; RenoDX additions are the push constants after offset 32 and the block after the output.
+// Vanilla maths verbatim; RenoDX additions are the specialization constants and the block after the output.
 
 layout(set = 1, binding = 0, std140) uniform _31_33
 {
@@ -30,16 +30,17 @@ layout(set = 1, binding = 108, std430) buffer _51_55
 layout(push_constant, std430) uniform _56_58
 {
     layout(offset = 16) vec4 _m0;
-    // RenoDX injection (ShaderInjectData in shared.h), appended after the guest's 32 bytes.
-    layout(offset = 32) float rdx_peak_nits;
-    float rdx_game_nits;
-    float rdx_ui_nits;
-    float rdx_tone_map_type;
-    float rdx_gamma_correction;
-    float rdx_swap_chain_output_preset;
-    float rdx_output_hdr;
-    float rdx_debug_mode;
 } _58;
+
+// RenoDX settings (ShaderInjectData in shared.h), written into these defaults when the module is created.
+layout(constant_id = 100) const float rdx_peak_nits = 0.0;
+layout(constant_id = 101) const float rdx_game_nits = 0.0;
+layout(constant_id = 102) const float rdx_ui_nits = 0.0;
+layout(constant_id = 103) const float rdx_tone_map_type = 0.0;
+layout(constant_id = 104) const float rdx_gamma_correction = 0.0;
+layout(constant_id = 105) const float rdx_swap_chain_output_preset = 0.0;
+layout(constant_id = 106) const float rdx_output_hdr = 0.0;
+layout(constant_id = 107) const float rdx_debug_mode = 0.0;
 
 layout(set = 1, binding = 34) uniform sampler2D _46;
 layout(set = 1, binding = 35) uniform sampler2D _47;
@@ -854,17 +855,17 @@ void main()
         // largest channel going into the curve, y the largest coming out. Below x0 the gain is 1, so midtones,
         // grain, vignette and the LUT's hue stay the game's. The gain is applied to light, through the decoding the
         // swapchain proxy uses (gamma 2.2, or sRGB with gamma correction off).
-        if (_58.rdx_debug_mode == 1.0) {
+        if (rdx_debug_mode == 1.0) {
             _25.rgb = vec3(1.0, 0.0, 0.0);
-        } else if (_58.rdx_tone_map_type != 0.0) {
+        } else if (rdx_tone_map_type != 0.0) {
             float rdx_x = max(_1062, max(_1144, _1096));
             float rdx_y = max(_1946, max(_1960, _1974));
             float rdx_w = uintBitsToFloat(_42._m0[4u].x);
             float rdx_k = uintBitsToFloat(_42._m0[4u].y);
             float rdx_x0 = uintBitsToFloat(_42._m0[5u].x);
             float rdx_s = uintBitsToFloat(_42._m0[5u].y);
-            bool rdx_hdr = _58.rdx_output_hdr != 0.0;
-            float rdx_peak_ratio = rdx_hdr ? max(_58.rdx_peak_nits / _58.rdx_game_nits, 1.0) : 1.0;
+            bool rdx_hdr = rdx_output_hdr != 0.0;
+            float rdx_peak_ratio = rdx_hdr ? max(rdx_peak_nits / rdx_game_nits, 1.0) : 1.0;
             float rdx_t = rdx_peak_ratio * rdx_w;
             float rdx_sh = rdx_t - (rdx_w - rdx_s);
             float rdx_gain = 1.0;
@@ -878,9 +879,9 @@ void main()
             if (rdx_over > 1.0 && rdx_room > 0.0) {
                 rdx_gain = max(rdx_gain, rdx_peak_ratio - rdx_room * exp((1.0 - rdx_over) / rdx_room));
             }
-            if (rdx_hdr) rdx_gain *= _58.rdx_game_nits / _58.rdx_ui_nits;
+            if (rdx_hdr) rdx_gain *= rdx_game_nits / rdx_ui_nits;
             vec3 rdx_code = max(_25.rgb, vec3(0.0));
-            if (_58.rdx_gamma_correction != 0.0) {
+            if (rdx_gamma_correction != 0.0) {
                 _25.rgb = rdx_code * pow(rdx_gain, 1.0 / 2.2);
             } else {
                 vec3 rdx_linear = mix(rdx_code / 12.92, pow((rdx_code + 0.055) / 1.055, vec3(2.4)), greaterThan(rdx_code, vec3(0.04045))) * rdx_gain;

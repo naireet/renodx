@@ -6,11 +6,24 @@
 #define ImTextureID                   ImU64
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <exception>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <system_error>
+#include <unordered_map>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -20,9 +33,15 @@
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
 #include "../../templates/settings.hpp"
+#include "../../utils/bitwise.hpp"
 #include "../../utils/date.hpp"
+#include "../../utils/detour.hpp"
+#include "../../utils/hash.hpp"
 #include "../../utils/platform.hpp"
+#include "../../utils/resource.hpp"
+#include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
+#include "../../utils/swapchain.hpp"
 #include "./shared.h"
 
 namespace {
@@ -37,6 +56,12 @@ ShaderInjectData shader_injection;
 
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     {
+        // The tone map stages are made once, with these values written into them (OnCreateShaderModule).
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+            .label = "Tone mapping and brightness changes apply after restarting the game.",
+            .section = "Tone Mapping",
+        },
         new renodx::utils::settings::Setting{
             .key = "ToneMapType",
             .binding = &shader_injection.tone_map_type,
@@ -70,7 +95,7 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
     {
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
-            .label = "B3-Express 0.5.0. Start the game with SNX_VK_GPL=0 so its shaders can be replaced.",
+            .label = "B3-Express 0.5.0. Works with its pipeline libraries and shader preparation on.",
             .section = "About",
         },
         new renodx::utils::settings::Setting{
@@ -83,6 +108,132 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
 
 void OnPresetOff() {
   renodx::utils::settings::UpdateSettings({{"ToneMapType", 0.f}});
+}
+
+// VkShaderModuleCreateInfo.
+struct ShaderModuleCreateInfo {
+  uint32_t type;
+  const void* next;
+  uint32_t flags;
+  size_t code_size;
+  const uint32_t* code;
+};
+
+using CreateShaderModule = int32_t(__stdcall*)(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module);
+CreateShaderModule original_create_shader_module = nullptr;
+
+// The tone map stages are swapped as modules, by the CRC32 of the recomp's SPIR-V. B3-Express makes every stage with
+// vkCreateShaderModule, at draws and in its shader preparation workers, and links them through pipeline libraries,
+// which RenoDX's pipeline replacement does not follow. The settings are the replacement's specialization constants
+// 100-107 (ShaderInjectData order) and their defaults are rewritten here, so the recomp's pipelines need neither
+// specialization info nor push constants, and its preparation compiles the replacement into the driver's cache.
+int32_t __stdcall OnCreateShaderModule(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module) {
+  const auto original_hash = renodx::utils::hash::ComputeCRC32(
+      reinterpret_cast<const uint8_t*>(create_info->code), create_info->code_size);
+  const auto custom_shader = custom_shaders.find(original_hash);
+  if (custom_shader == custom_shaders.end()) return original_create_shader_module(device, create_info, allocator, shader_module);
+
+  const auto& replacement_code = custom_shader->second.code;
+  std::vector<uint32_t> words(replacement_code.size() / sizeof(uint32_t));
+  std::memcpy(words.data(), replacement_code.data(), words.size() * sizeof(uint32_t));
+  constexpr uint32_t OP_DECORATE = 71;
+  constexpr uint32_t OP_SPEC_CONSTANT = 50;
+  constexpr uint32_t DECORATION_SPEC_ID = 1;
+  constexpr uint32_t FIRST_SETTING_SPEC_ID = 100;
+  const auto setting_values = std::bit_cast<std::array<float, sizeof(ShaderInjectData) / sizeof(float)>>(shader_injection);
+  std::unordered_map<uint32_t, uint32_t> spec_id_by_result;
+  // SPIR-V puts decorations before types and constants, so each spec constant's SpecId is known when it is reached.
+  for (size_t index = 5; index < words.size();) {
+    const uint32_t word_count = words[index] >> 16;
+    const uint32_t opcode = words[index] & 0xFFFFu;
+    if (word_count == 0 || index + word_count > words.size()) break;
+    if (opcode == OP_DECORATE && word_count == 4 && words[index + 2] == DECORATION_SPEC_ID) {
+      spec_id_by_result[words[index + 1]] = words[index + 3];
+    } else if (opcode == OP_SPEC_CONSTANT && word_count == 4) {
+      const auto spec_id = spec_id_by_result.find(words[index + 2]);
+      if (spec_id != spec_id_by_result.end() && spec_id->second >= FIRST_SETTING_SPEC_ID
+          && spec_id->second - FIRST_SETTING_SPEC_ID < setting_values.size()) {
+        words[index + 3] = std::bit_cast<uint32_t>(setting_values[spec_id->second - FIRST_SETTING_SPEC_ID]);
+      }
+    }
+    index += word_count;
+  }
+
+  auto replacement_create_info = *create_info;
+  replacement_create_info.code_size = words.size() * sizeof(uint32_t);
+  replacement_create_info.code = words.data();
+  const auto result = original_create_shader_module(device, &replacement_create_info, allocator, shader_module);
+  reshade::log::message(
+      reshade::log::level::info,
+      std::format("bayonetta3: tone map 0x{:08X} replaced as a module (peak {}, game {}, type {}), result {}",
+                  original_hash, shader_injection.peak_white_nits, shader_injection.diffuse_white_nits,
+                  shader_injection.tone_map_type, result)
+          .c_str());
+  return result;
+}
+
+void OnInitDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::vulkan || original_create_shader_module != nullptr) return;
+  const auto get_device_proc_address = reinterpret_cast<void*(__stdcall*)(void*, const char*)>(
+      GetProcAddress(reshade::internal::get_reshade_module_handle(), "vkGetDeviceProcAddr"));
+  if (get_device_proc_address == nullptr) {
+    reshade::log::message(reshade::log::level::error, "bayonetta3: ReShade has no vkGetDeviceProcAddr, tone maps stay vanilla");
+    return;
+  }
+  original_create_shader_module = reinterpret_cast<CreateShaderModule>(
+      get_device_proc_address(reinterpret_cast<void*>(device->get_native()), "vkCreateShaderModule"));
+  try {
+    renodx::utils::detour::Install(std::array{
+        renodx::utils::detour::Function(&original_create_shader_module, &OnCreateShaderModule),
+    });
+  } catch (const std::exception& error) {
+    original_create_shader_module = nullptr;
+    reshade::log::message(reshade::log::level::error, std::format("bayonetta3: shader hook failed: {}", error.what()).c_str());
+  }
+}
+
+// The guest window textures get their RGBA16F clone at creation (the rule in DllMain). One that rule missed, such as
+// another guest window size or a wider aspect ratio, is cloned the first time it is blitted to the swapchain: it shows
+// that one frame in SDR and HDR from then on.
+renodx::utils::resource::ResourceUpgradeInfo missed_window_texture_target = {
+    .new_format = reshade::api::format::r16g16b16a16_float,
+    .use_resource_view_cloning_and_upgrade = true,
+};
+
+bool OnCopyTextureRegion(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    uint32_t source_subresource,
+    const reshade::api::subresource_box* source_box,
+    reshade::api::resource dest,
+    uint32_t dest_subresource,
+    const reshade::api::subresource_box* dest_box,
+    reshade::api::filter_mode filter) {
+  if (source.handle == 0u || !renodx::utils::swapchain::IsBackBuffer(dest)) return false;
+  reshade::api::resource_desc missed_desc = {};
+  renodx::utils::resource::UpdateResourceInfo(source, [&missed_desc](renodx::utils::resource::ResourceInfo* info) {
+    if (info->upgraded || info->clone_enabled || info->clone_target != nullptr) return;
+    if (info->desc.texture.format != reshade::api::format::r8g8b8a8_typeless
+        && info->desc.texture.format != reshade::api::format::r8g8b8a8_unorm) {
+      return;
+    }
+    info->clone_target = &missed_window_texture_target;
+    missed_desc = info->desc;
+  });
+  if (missed_desc.type == reshade::api::resource_type::unknown) return false;
+  renodx::utils::resource::upgrade::GetResourceClone(
+      source,
+      {
+          .require_enabled = false,
+          .allow_create = true,
+          .activate = true,
+      });
+  reshade::log::message(
+      reshade::log::level::warning,
+      std::format("bayonetta3: window texture {}x{} missed at creation, cloned at its first present",
+                  missed_desc.texture.width, missed_desc.texture.height)
+          .c_str());
+  return false;
 }
 
 #ifndef NDEBUG
@@ -120,6 +271,85 @@ void OnPresentDevOverride(
                           ("bayonetta3: dev override " + key + "=" + std::to_string(value)).c_str());
   }
 }
+
+// Debug builds only: the frame topology behind the alternating SDR-capped frames. Logs every large RGBA8 render
+// target as it is created (with the back buffer's size at that moment and whether it was upgraded) and, for the
+// first presents and whenever it changes, which image the recomp blits into the swapchain.
+std::atomic<uint32_t> debug_presents = 0;
+
+void OnInitResourceTopology(
+    reshade::api::device* device,
+    const reshade::api::resource_desc& desc,
+    const reshade::api::subresource_data* initial_data,
+    reshade::api::resource_usage initial_state,
+    reshade::api::resource resource) {
+  if (desc.type != reshade::api::resource_type::texture_2d || desc.texture.width < 1280) return;
+  if (!renodx::utils::bitwise::HasAnyFlag(desc.usage, reshade::api::resource_usage::render_target)) return;
+  if (desc.texture.format != reshade::api::format::r8g8b8a8_typeless
+      && desc.texture.format != reshade::api::format::r8g8b8a8_unorm
+      && desc.texture.format != reshade::api::format::r16g16b16a16_float) {
+    return;
+  }
+  const auto back_buffer = renodx::utils::swapchain::GetBackBufferDesc(device);
+  bool upgraded = false;
+  bool has_clone_target = false;
+  renodx::utils::resource::GetResourceInfo(resource, [&](const renodx::utils::resource::ResourceInfo& info) {
+    upgraded = info.upgraded;
+    has_clone_target = info.clone_target != nullptr;
+  });
+  std::stringstream s;
+  s << "bayonetta3: rt " << desc.texture.width << "x" << desc.texture.height << " " << desc.texture.format
+    << " handle 0x" << std::hex << resource.handle << std::dec
+    << " back buffer " << back_buffer.texture.width << "x" << back_buffer.texture.height
+    << " upgraded " << upgraded
+    << " clone_target " << has_clone_target
+    << " present " << debug_presents.load();
+  reshade::log::message(reshade::log::level::info, s.str().c_str());
+}
+
+bool OnCopyTextureRegionTopology(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    uint32_t source_subresource,
+    const reshade::api::subresource_box* source_box,
+    reshade::api::resource dest,
+    uint32_t dest_subresource,
+    const reshade::api::subresource_box* dest_box,
+    reshade::api::filter_mode filter) {
+  if (!renodx::utils::swapchain::IsBackBuffer(dest)) return false;
+  static uint64_t last_source = 0;
+  static uint32_t logged = 0;
+  const auto present = debug_presents.load();
+  if (logged >= 40 && source.handle == last_source && present % 600 != 0) return false;
+  ++logged;
+  last_source = source.handle;
+  std::stringstream s;
+  s << "bayonetta3: present " << present << " blit 0x" << std::hex << source.handle << std::dec;
+  const bool source_tracked = renodx::utils::resource::GetResourceInfo(source, [&s](const renodx::utils::resource::ResourceInfo& info) {
+    s << " " << info.desc.texture.width << "x" << info.desc.texture.height << " " << info.desc.texture.format
+      << " upgraded " << info.upgraded << " clone_enabled " << info.clone_enabled;
+  });
+  if (!source_tracked) {
+    s << " (untracked)";
+  }
+  bool dest_clone_enabled = false;
+  renodx::utils::resource::GetResourceInfo(dest, [&dest_clone_enabled](const renodx::utils::resource::ResourceInfo& info) {
+    dest_clone_enabled = info.clone_enabled;
+  });
+  s << " -> back buffer 0x" << std::hex << dest.handle << std::dec << " clone_enabled " << dest_clone_enabled;
+  reshade::log::message(reshade::log::level::info, s.str().c_str());
+  return false;
+}
+
+void OnPresentTopology(
+    reshade::api::command_queue* queue,
+    reshade::api::swapchain* swapchain,
+    const reshade::api::rect* source_rect,
+    const reshade::api::rect* dest_rect,
+    uint32_t dirty_rect_count,
+    const reshade::api::rect* dirty_rects) {
+  ++debug_presents;
+}
 #endif
 
 }  // namespace
@@ -129,7 +359,7 @@ extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX for
 
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
-    case DLL_PROCESS_ATTACH:
+    case DLL_PROCESS_ATTACH: {
       if (!reshade::register_addon(h_module)) return FALSE;
 
       shader_injection.swap_chain_output_preset = 1.f;  // HDR10
@@ -140,38 +370,71 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader;
       renodx::mods::swapchain::swapchain_proxy_compatibility_mode = false;
 
-      // The game's window image: the FXAA pass's output (the tonemap's display codes, HDR above 1.0) and the
-      // HUD over it, RGBA8 at the window's size (typeless with UNORM views), blitted to the swapchain.
+      // The game's window textures hold the tone map's and FXAA's output with the HUD over it and are blitted to the
+      // swapchain. B3-Express makes them the guest window (1600x900) times its resolution option, whatever the
+      // display or swapchain size (nvn_res.c rp_scale_of), so the rule follows that option: --resolution=X on the
+      // command line, else the game's ini beside the exe, clamped as the recomp clamps it.
+      float resolution = 1.f;
+      const std::wstring command_line = GetCommandLineW();
+      if (const auto option = command_line.find(L"--resolution="); option != std::wstring::npos) {
+        resolution = std::wcstof(command_line.c_str() + option + std::wcslen(L"--resolution="), nullptr);
+      } else {
+        std::ifstream game_ini(renodx::utils::platform::GetCurrentProcessPath().replace_extension(".ini"));
+        for (std::string line; std::getline(game_ini, line);) {
+          if (line.starts_with("resolution=")) {
+            resolution = std::strtof(line.c_str() + std::strlen("resolution="), nullptr);
+          }
+        }
+      }
+      resolution = std::isfinite(resolution) ? std::clamp(resolution, 0.25f, 4.f) : 1.f;
+      const auto window_texture_width = static_cast<int16_t>((1600.f * resolution) + 0.5f);
+      const auto window_texture_height = static_cast<int16_t>((900.f * resolution) + 0.5f);
       for (const auto old_format : {reshade::api::format::r8g8b8a8_typeless, reshade::api::format::r8g8b8a8_unorm}) {
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = old_format,
             .new_format = reshade::api::format::r16g16b16a16_float,
-            .dimensions = {
-                .width = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
-                .height = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER,
-            },
+            .dimensions = {.width = window_texture_width, .height = window_texture_height},
             .usage_include = reshade::api::resource_usage::render_target,
         });
       }
-
-      // Vulkan: the guest layouts already push 32 bytes; RenoDX's injection is appended after them.
-      renodx::mods::shader::allow_multiple_push_constants = true;
-      renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
+      reshade::log::message(
+          reshade::log::level::info,
+          std::format("bayonetta3: resolution {}, window textures {}x{}", resolution, window_texture_width, window_texture_height)
+              .c_str());
       break;
+    }
     case DLL_PROCESS_DETACH:
+      reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
+      reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+      if (original_create_shader_module != nullptr) {
+        renodx::utils::detour::Uninstall(std::array{
+            renodx::utils::detour::Function(
+                &original_create_shader_module, &OnCreateShaderModule,
+                renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE),
+        });
+      }
 #ifndef NDEBUG
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
+      reshade::unregister_event<reshade::addon_event::present>(OnPresentTopology);
+      reshade::unregister_event<reshade::addon_event::init_resource>(OnInitResourceTopology);
+      reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegionTopology);
 #endif
       break;
   }
 
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
-  renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {
+    reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+    // After the resource upgrade's own copy handler, so the blit that finds a missed window texture still reads the
+    // original and the new clone is first drawn into by the next frame.
+    reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
 #ifndef NDEBUG
     reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+    reshade::register_event<reshade::addon_event::present>(OnPresentTopology);
+    reshade::register_event<reshade::addon_event::init_resource>(OnInitResourceTopology);
+    reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegionTopology);
 #endif
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     reshade::unregister_addon(h_module);
