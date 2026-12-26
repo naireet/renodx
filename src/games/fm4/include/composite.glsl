@@ -1,9 +1,11 @@
 // Shared tail of the game's final composites (generated from the recomp's translations by
 // tools/gen_composites.py). Every variant tone maps with
 //   V(x) = Hable(x) / white, graded = matrix * LUT(V(x)), code = sqrt(graded)
-// which clips at SDR white. Here the curve continues along its tangent above EXTEND_FROM, and the
-// graded colour is scaled by extended / vanilla, so the SDR range keeps the vanilla grade and the
-// light the game clipped is kept.
+// which clips at SDR white, reached at the track's white point. The tracks' shoulders are strong: the
+// scene at half the white point (sunlit asphalt) already shows at about 90 % of SDR white. So the curve
+// is kept and light is added on top of it from EXTEND_FROM of the white point, slowly at first: large
+// sunlit areas stay near SDR white, and the sun and glints beyond the white point reach the peak. The
+// graded colour is scaled by extended / vanilla, so the SDR range keeps the vanilla grade.
 
 layout(push_constant, std430) uniform Fm4ShaderInjection
 {
@@ -16,6 +18,8 @@ const float FM4_CODE_KNEE = 0.8;
 const float FM4_LINEAR_KNEE = FM4_CODE_KNEE * FM4_CODE_KNEE;
 const float FM4_LINEAR_MAX = 16.0;
 const float FM4_EXTEND_FROM = 0.5;
+const float FM4_EXTEND_GAIN = 2.2;
+const float FM4_EXTEND_LINEAR = 0.2;  // Bends the quadratic rise towards a line.
 // marker.hlsli: tells the HUD mask pass that the pixel holds the encoded scene.
 const float FM4_ENCODED_SCENE_ALPHA = 1.0 / 3.0;
 
@@ -44,20 +48,18 @@ vec4 Fm4ExtendComposite(vec4 vanilla, float white, vec4 params1, vec4 params_e)
         float level = mix(dot(fm4_untonemapped, vec3(1.0 / 3.0)),
             max(fm4_untonemapped.x, max(fm4_untonemapped.y, fm4_untonemapped.z)), 0.5);
 
-        // Scene value where the vanilla curve gives EXTEND_FROM.
-        float q = FM4_EXTEND_FROM * white + params_e.w;
+        // The white point: the scene value where the vanilla curve reaches SDR white.
+        float q = white + params_e.w;
         float a = params1.y * (1.0 - q);
         float b = params_e.x - q * params1.z;
         float c = params_e.z - q * params_e.y;
-        float pivot = (-b + sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
-        if (level > pivot && pivot > 0.0)
+        float white_point = (-b + sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
+        float above = level / white_point - FM4_EXTEND_FROM;
+        if (white_point > 0.0 && above > 0.0)
         {
-            float delta = pivot * 0.01;
-            float slope = (Fm4Hable(pivot + delta, params1, params_e) - Fm4Hable(pivot - delta, params1, params_e))
-                / (2.0 * delta * white);
-            float extended = FM4_EXTEND_FROM + slope * (level - pivot);
             float curve = min(Fm4Hable(level, params1, params_e) / white, 1.0);
-            graded *= mix(1.0, max(extended / curve, 1.0), fm4_injection.highlight_range);
+            float added = FM4_EXTEND_GAIN * above * above / (1.0 + FM4_EXTEND_LINEAR * above);
+            graded *= 1.0 + fm4_injection.highlight_range * added / curve;
         }
     }
 

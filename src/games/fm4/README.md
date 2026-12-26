@@ -14,8 +14,10 @@ upgrades alone can't carry HDR. Instead:
 1. **Composites** (`composite_*`): the game's last scene pass, with one shader for races and others with
    depth of field (showroom, pre-race fly-by). All of them do scene² + bloom² × exposure → Hable → 3D
    LUT → matrix → `sqrt`, clipping at SDR white. The replacements are the vanilla shaders plus one call
-   (`include/composite.glsl`): above half of SDR white the Hable curve continues along its tangent, and
-   the graded colour is scaled by extended / vanilla. Below that the picture is the game's own.
+   (`include/composite.glsl`): the curve is kept, and light is added on top of it from half of the
+   track's white point, slowly at first. The tracks' shoulders are strong (`filmicTone` in the disc's
+   `Media\tracks\*\TrackSettings.xml`): sunlit asphalt at half the white point already shows at 90 % of
+   SDR white, so continuing the curve's middle slope, as the first 0.4.0 version did, made it glare.
 2. **Encoding** (`encoding.hlsli`): codes up to 0.8 are the game's own; the range above holds log2 steps
    up to 16× SDR white. The pixel's alpha is set to 1/3 as a marker (`marker.hlsli`).
 3. **Swap gamma** (`swap_gamma_0x0D4A3B76`) and **HUD mask** (`hud_mask_0xE604A6D1`), the recomp's host
@@ -39,7 +41,7 @@ The design is shared with `fh1ri` (Forza Horizon ReImagined). With an SDR swapch
 
 ## Look
 
-The default (**Recommended** button) is neutral: up to about half of SDR white the picture is the game's
+The default (**Recommended** button) is neutral: up to about 80 % of SDR white the picture is the game's
 own grade, with no added saturation and no raised blacks; only the highlights change. Contrast and Flare
 (deeper shadows) are there to taste. **Brighter** is the default of this add-on's first version:
 Exposure 1.25, Shadows 55, Saturation 58, Highlight Saturation 52. Tone Mapper **Vanilla** is the
