@@ -944,6 +944,13 @@ void main()
             if (rdx_x > rdx_x0 && rdx_y > 1e-4 && rdx_k > 0.0 && rdx_sh > 0.0) {
                 rdx_gain = max((rdx_t - rdx_sh * exp((rdx_x0 - rdx_x) * rdx_k / rdx_sh)) / rdx_y, 1.0);
             }
+            // Close-up cutscene cameras expose so far up that the curve's straight part reaches white before x0;
+            // the vanilla clamp then cuts those pixels flat. Roll the clipped amount (y > W) off towards the peak.
+            float rdx_over = rdx_y / max(rdx_w, 1e-4);
+            float rdx_room = rdx_peak_ratio - 1.0;
+            if (rdx_over > 1.0 && rdx_room > 0.0) {
+                rdx_gain = max(rdx_gain, rdx_peak_ratio - rdx_room * exp((1.0 - rdx_over) / rdx_room));
+            }
             if (rdx_hdr) rdx_gain *= _59.rdx_game_nits / _59.rdx_ui_nits;
             vec3 rdx_code = max(_25.rgb, vec3(0.0));
             if (_59.rdx_gamma_correction != 0.0) {
