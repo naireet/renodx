@@ -317,12 +317,18 @@ bool OnCopyTextureRegionTopology(
     const reshade::api::subresource_box* dest_box,
     reshade::api::filter_mode filter) {
   if (!renodx::utils::swapchain::IsBackBuffer(dest)) return false;
-  static uint64_t last_source = 0;
+  // The recomp rotates three window textures, so a change of source is normal: log the first presents, every 600th,
+  // and any blit from a texture that is still RGBA8.
   static uint32_t logged = 0;
   const auto present = debug_presents.load();
-  if (logged >= 40 && source.handle == last_source && present % 600 != 0) return false;
+  bool source_is_8_bit = false;
+  renodx::utils::resource::GetResourceInfo(source, [&source_is_8_bit](const renodx::utils::resource::ResourceInfo& info) {
+    source_is_8_bit = !info.clone_enabled
+                      && (info.desc.texture.format == reshade::api::format::r8g8b8a8_typeless
+                          || info.desc.texture.format == reshade::api::format::r8g8b8a8_unorm);
+  });
+  if (logged >= 40 && present % 600 != 0 && !source_is_8_bit) return false;
   ++logged;
-  last_source = source.handle;
   std::stringstream s;
   s << "bayonetta3: present " << present << " blit 0x" << std::hex << source.handle << std::dec;
   const bool source_tracked = renodx::utils::resource::GetResourceInfo(source, [&s](const renodx::utils::resource::ResourceInfo& info) {
