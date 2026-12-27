@@ -465,7 +465,18 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 #endif
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = old_format,
+#ifndef NDEBUG
+            // Debug A/B: RENODX_BAYO3_UNORM10=1 keeps UNORM clamping in another layout (tells float range from format).
+            .new_format = std::getenv("RENODX_BAYO3_UNORM10") != nullptr ? reshade::api::format::r10g10b10a2_unorm
+                                                                          : reshade::api::format::r16g16b16a16_float,
+#else
             .new_format = reshade::api::format::r16g16b16a16_float,
+#endif
+#ifndef NDEBUG
+            .view_upgrades = std::getenv("RENODX_BAYO3_UNORM10") != nullptr
+                                 ? renodx::utils::resource::VIEW_UPGRADES_R10G10B10A2_UNORM
+                                 : renodx::utils::resource::VIEW_UPGRADES_RGBA16F,
+#endif
             .dimensions = {.width = window_texture_width, .height = window_texture_height},
             .usage_include = reshade::api::resource_usage::render_target,
         });
