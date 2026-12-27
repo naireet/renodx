@@ -357,7 +357,8 @@ void OnPresentTopology(
   ++debug_presents;
 }
 
-// Debug builds only: what reads an upgraded image as something other than RGBA16F (the broken main menu).
+// Debug builds only: every large image copy apart from the present blit (format pairs, compared with and without
+// RENODX_BAYO3_NO_UPGRADE, show which copies the upgrade turns into a mismatch).
 bool OnCopyFormatMismatch(
     reshade::api::command_list* cmd_list,
     reshade::api::resource source,
@@ -367,19 +368,25 @@ bool OnCopyFormatMismatch(
     uint32_t dest_subresource,
     const reshade::api::subresource_box* dest_box,
     reshade::api::filter_mode filter) {
-  if (source.handle == 0u || dest.handle == 0u) return false;
+  if (source.handle == 0u || dest.handle == 0u || renodx::utils::swapchain::IsBackBuffer(dest)) return false;
   reshade::api::resource_desc source_desc = {};
   reshade::api::resource_desc dest_desc = {};
-  renodx::utils::resource::GetResourceInfo(source, [&](const renodx::utils::resource::ResourceInfo& info) { source_desc = info.desc; });
+  bool source_upgraded = false;
+  renodx::utils::resource::GetResourceInfo(source, [&](const renodx::utils::resource::ResourceInfo& info) {
+    source_desc = info.desc;
+    source_upgraded = info.upgraded;
+  });
   renodx::utils::resource::GetResourceInfo(dest, [&](const renodx::utils::resource::ResourceInfo& info) { dest_desc = info.desc; });
-  if (source_desc.texture.format == dest_desc.texture.format) return false;
+  if (source_desc.texture.width < 1280 && dest_desc.texture.width < 1280) return false;
   static std::atomic<uint32_t> logged = 0;
-  if (logged.fetch_add(1) >= 200) return false;
+  if (logged.fetch_add(1) >= 300) return false;
   std::stringstream s;
   s << "bayonetta3: copy " << (dest_box == nullptr && source_box == nullptr ? "whole " : "region ") << source_desc.texture.width << "x"
-    << source_desc.texture.height << " " << source_desc.texture.format << " -> " << dest_desc.texture.width << "x"
-    << dest_desc.texture.height << " " << dest_desc.texture.format << " filter " << static_cast<int>(filter)
-    << " back buffer dest " << renodx::utils::swapchain::IsBackBuffer(dest) << " present " << debug_presents.load();
+    << source_desc.texture.height << " " << source_desc.texture.format << " usage 0x" << std::hex
+    << static_cast<uint32_t>(source_desc.usage) << std::dec << " upgraded " << source_upgraded << " -> "
+    << dest_desc.texture.width << "x" << dest_desc.texture.height << " " << dest_desc.texture.format << " usage 0x"
+    << std::hex << static_cast<uint32_t>(dest_desc.usage) << std::dec << " filter " << static_cast<int>(filter)
+    << " present " << debug_presents.load();
   reshade::log::message(reshade::log::level::info, s.str().c_str());
   return false;
 }
@@ -421,9 +428,6 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       renodx::mods::swapchain::SetUseHDR10(true);
       renodx::mods::swapchain::use_resource_cloning = true;
-      // Anything the recomp copies an upgraded target into (menu snapshots of the scene behind them, feedback copies)
-      // gets an RGBA16F clone instead of a bit copy into RGBA8, and the readers of that image use the clone.
-      renodx::mods::swapchain::use_auto_cloning = true;
       renodx::mods::swapchain::swap_chain_proxy_vertex_shader = __swap_chain_proxy_vertex_shader;
       renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader;
       renodx::mods::swapchain::swapchain_proxy_compatibility_mode = false;
@@ -448,6 +452,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       const auto window_texture_width = static_cast<int16_t>((1600.f * resolution) + 0.5f);
       const auto window_texture_height = static_cast<int16_t>((900.f * resolution) + 0.5f);
       for (const auto old_format : {reshade::api::format::r8g8b8a8_typeless, reshade::api::format::r8g8b8a8_unorm}) {
+#ifndef NDEBUG
+        // Debug A/B: RENODX_BAYO3_NO_UPGRADE=1 leaves every image as the game made it.
+        if (std::getenv("RENODX_BAYO3_NO_UPGRADE") != nullptr) break;
+#endif
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = old_format,
             .new_format = reshade::api::format::r16g16b16a16_float,
