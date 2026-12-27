@@ -29,12 +29,17 @@ recomp's environment variables and DLSS interface and changed its shaders.
   scene, which clips highlights. The mod hooks `DcDlssGetApi()->CreateFeature` in
   `driveclub_dlss.dll` and sets `hdr = 1` (DLSS `IsHDR` with auto exposure). The game log then shows
   `DLSS ... HDR input`.
-- DLSS Frame Generation (launcher, Frame generation, DLSS 2x to 4x) runs on the presenter's frames
-  after the UI is drawn and before the HDR output pass, which then converts the generated frames too.
-  The recomp describes those frames to NGX as 8-bit SDR. The mod corrects the format in the bridge's
-  `FrameGenCreate`/`FrameGenEvaluate` and sets `DLSSG.ColorBuffersHDR`. This part is not tested in the
-  game yet. FSR 3.1 Frame Generation and the MFG Unlocker modes (Streamline) are not handled.
-
+- DLSS Frame Generation (launcher, Frame generation) takes the presenter's frames after the UI is drawn
+  and before the HDR output pass. DLSS-G needs finished HDR10 there, so with `DC_FRAME_GEN=dlss` at start
+  the mod encodes PQ in the present pass (`present_encoded`), and the output pass (`output_encoded`) only
+  rescales to paper white. It also upgrades the generated image to 16-bit and sets
+  `DLSSG.ColorBuffersHDR`. With Frame Generation off, the original passes run unchanged.
+  - Tested at 2x: generated and real frames reach the same brightness at peak 600 and 2300 (within 1.2%).
+  - Use 2x with a frame cap of 60 (60 to 120). Uncapped 2x sends its frames out in uneven pairs.
+  - Turn it on in the launcher, not in the in-game menu. With it on, the recomp's own overlay is
+    expected to show at peak brightness (not tested).
+  - 3x and 4x are not tested. FSR 3.1 Frame Generation and the MFG Unlocker modes (Streamline) are not
+    handled.
 The recomp's own passes are matched by the CRC32 of their SPIR-V, which a recomp update can change. Find
 them offline by scanning `DriveClubGame.exe` for the embedded module. The game's shaders are matched by
 the guest shader ID instead, an `OpString` in the translated SPIR-V that stays the same across recomp
