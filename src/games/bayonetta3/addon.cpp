@@ -165,7 +165,7 @@ int32_t __stdcall OnCreateShaderModule(void* device, const ShaderModuleCreateInf
   const auto result = original_create_shader_module(device, &replacement_create_info, allocator, shader_module);
   reshade::log::message(
       reshade::log::level::info,
-      std::format("bayonetta3: tone map 0x{:08X} replaced as a module (peak {}, game {}, type {}), result {}",
+      std::format("bayonetta3: stage 0x{:08X} replaced as a module (peak {}, game {}, type {}), result {}",
                   original_hash, shader_injection.peak_white_nits, shader_injection.diffuse_white_nits,
                   shader_injection.tone_map_type, result)
           .c_str());
@@ -196,11 +196,27 @@ void OnInitDevice(reshade::api::device* device) {
   }
 }
 
-// The guest window textures get their RGBA16F clone at creation (the rule in DllMain). One that rule missed, such as
-// another guest window size or a wider aspect ratio, is cloned the first time it is blitted to the swapchain: it shows
-// that one frame in SDR and HDR from then on.
+// The window textures become RGBA16 UNORM, not float: the game's menus and HUD blend over them (alpha-over, additive and
+// reverse-subtract, RGB only) and need the 8-bit target's clamp to 0..1. Light above 1.0 rides in alpha
+// (fxaa_0x38ED1583.frag.vk.glsl) and the swapchain proxy restores it.
+#define WINDOW_VIEW_UPGRADE(source, destination)                                                                   \
+  {{reshade::api::resource_usage::shader_resource, reshade::api::format::source}, reshade::api::format::destination}, \
+      {{reshade::api::resource_usage::unordered_access, reshade::api::format::source}, reshade::api::format::destination}, \
+      {{reshade::api::resource_usage::render_target, reshade::api::format::source}, reshade::api::format::destination}
+const renodx::utils::resource::ResourceViewUpgradeMap WINDOW_VIEW_UPGRADES = {
+    WINDOW_VIEW_UPGRADE(r16g16b16a16_typeless, r16g16b16a16_typeless),
+    WINDOW_VIEW_UPGRADE(r16g16b16a16_unorm, r16g16b16a16_unorm),
+    WINDOW_VIEW_UPGRADE(r8g8b8a8_typeless, r16g16b16a16_typeless),
+    WINDOW_VIEW_UPGRADE(r8g8b8a8_unorm, r16g16b16a16_unorm),
+    WINDOW_VIEW_UPGRADE(r8g8b8a8_unorm_srgb, r16g16b16a16_unorm),
+};
+
+// The guest window textures are upgraded at creation (the rule in DllMain). One that rule missed, such as another
+// guest window size or a wider aspect ratio, is cloned the first time it is blitted to the swapchain: it shows that
+// one frame in SDR and HDR from then on.
 renodx::utils::resource::ResourceUpgradeInfo missed_window_texture_target = {
-    .new_format = reshade::api::format::r16g16b16a16_float,
+    .new_format = reshade::api::format::r16g16b16a16_unorm,
+    .view_upgrades = WINDOW_VIEW_UPGRADES,
     .use_resource_view_cloning_and_upgrade = true,
 };
 
@@ -465,18 +481,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 #endif
         renodx::mods::swapchain::resource_upgrade_infos.push_back({
             .old_format = old_format,
-#ifndef NDEBUG
-            // Debug A/B: RENODX_BAYO3_UNORM10=1 keeps UNORM clamping in another layout (tells float range from format).
-            .new_format = std::getenv("RENODX_BAYO3_UNORM10") != nullptr ? reshade::api::format::r10g10b10a2_unorm
-                                                                          : reshade::api::format::r16g16b16a16_float,
-#else
-            .new_format = reshade::api::format::r16g16b16a16_float,
-#endif
-#ifndef NDEBUG
-            .view_upgrades = std::getenv("RENODX_BAYO3_UNORM10") != nullptr
-                                 ? renodx::utils::resource::VIEW_UPGRADES_R10G10B10A2_UNORM
-                                 : renodx::utils::resource::VIEW_UPGRADES_RGBA16F,
-#endif
+            .new_format = reshade::api::format::r16g16b16a16_unorm,
+            .view_upgrades = WINDOW_VIEW_UPGRADES,
             .dimensions = {.width = window_texture_width, .height = window_texture_height},
             .usage_include = reshade::api::resource_usage::render_target,
         });
