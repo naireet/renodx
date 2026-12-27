@@ -15,6 +15,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -32,6 +33,7 @@
 #include "../../utils/hash.hpp"
 #include "../../utils/minhook.hpp"
 #include "../../utils/platform.hpp"
+#include "../../utils/resource.hpp"
 #include "../../utils/settings.hpp"
 #include "./shared.h"
 
@@ -93,6 +95,9 @@ ShaderInjectData shader_injection;
 // With HDR off the add-on stays inert and the game looks vanilla.
 bool hdr_output_enabled = false;
 float force_dlss_hdr_input = 1.f;
+// DLSS Frame Generation was on at start (launcher, Frame generation). The presenter's frames are then
+// encoded before it instead of after it (frame_generation.hlsli).
+bool encode_before_frame_generation = false;
 
 void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
@@ -360,8 +365,8 @@ renodx::utils::minhook::Function ngx_evaluate_feature_hook = {
 };
 
 // Frame Generation runs on the presenter's frames before the recomp's HDR output pass. The recomp
-// describes them as R8G8B8A8 SDR, but the resource upgrades made them linear RGBA16F, so NGX is told
-// the real format and that the colour is HDR. The bridge has no field for the latter.
+// describes them as R8G8B8A8 SDR, but they are upgraded to RGBA16F and hold PQ, so NGX is told the real
+// format and that the colour is HDR. The bridge has no field for the latter.
 int32_t DlssFrameGenCreateWithHdrColor(void* command, const DcDlssgFeature* feature) {
   if (ngx_evaluate_feature_hook.target == nullptr) {
     HMODULE ngx = GetModuleHandleW(L"_nvngx.dll");
@@ -387,10 +392,26 @@ int32_t DlssFrameGenCreateWithHdrColor(void* command, const DcDlssgFeature* feat
 
 int32_t DlssFrameGenEvaluateWithHdrColor(void* command, const DcDlssgEvaluate* evaluate) {
   DcDlssgEvaluate hdr_evaluate = *evaluate;
-  for (auto* image : {&hdr_evaluate.backbuffer, &hdr_evaluate.output, &hdr_evaluate.hudless}) {
-    if (image->format == VK_FORMAT_R8G8B8A8_UNORM_VALUE) {
+  // An image that wasn't upgraded keeps its format: 8 bits clip highlights at paper white, in generated
+  // frames only when it is the output.
+  std::string upgraded_images;
+  for (auto& [name, image] : {
+           std::pair{"frame", &hdr_evaluate.backbuffer},
+           std::pair{"generated", &hdr_evaluate.output},
+           std::pair{"without UI", &hdr_evaluate.hudless},
+       }) {
+    if (image->image == nullptr) continue;
+    const auto* info = renodx::utils::resource::GetResourceInfo({reinterpret_cast<uint64_t>(image->image)});
+    const bool is_upgraded = info != nullptr && info->upgraded;
+    if (is_upgraded) {
       image->format = VK_FORMAT_R16G16B16A16_SFLOAT_VALUE;
     }
+    upgraded_images += std::string(" ") + name + "=" + (is_upgraded ? "16-bit" : "8-bit");
+  }
+  static std::string logged_images;
+  if (upgraded_images != logged_images) {
+    logged_images = upgraded_images;
+    reshade::log::message(reshade::log::level::info, ("driveclub: Frame Generation images:" + upgraded_images).c_str());
   }
   evaluating_frame_gen = true;
   const int32_t result = original_dlss_frame_gen_evaluate(command, &hdr_evaluate);
@@ -444,6 +465,39 @@ void OnPresentDevOverride(
     renodx::utils::settings::UpdateSetting(key, value);
     reshade::log::message(reshade::log::level::info, ("driveclub: dev override " + key + "=" + std::to_string(value)).c_str());
   }
+}
+#endif
+
+#ifndef NDEBUG
+// Debug builds only: when <exe dir>\renodx-dev\capture.request exists, the next presented images are
+// saved as raw back buffer pixels (present-<n>.<width>x<height>.a2b10g10r10). With Frame Generation the
+// recomp presents generated and real frames in turn, so neighbours show whether they match.
+void OnReShadePresentCapture(reshade::api::effect_runtime* runtime) {
+  constexpr size_t CAPTURE_COUNT = 6;
+  static std::vector<std::vector<uint32_t>> captures;
+  static uint32_t frame = 0;
+  const auto directory = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev";
+  std::error_code error;
+  if (captures.empty()) {
+    if (++frame % 30 != 0 || !std::filesystem::remove(directory / "capture.request", error)) return;
+    captures.reserve(CAPTURE_COUNT);
+  }
+  uint32_t width = 0;
+  uint32_t height = 0;
+  runtime->get_screenshot_width_and_height(&width, &height);
+  auto& pixels = captures.emplace_back(static_cast<size_t>(width) * height);
+  if (!runtime->capture_screenshot(pixels.data())) {
+    reshade::log::message(reshade::log::level::warning, "driveclub: present capture failed.");
+  }
+  if (captures.size() < CAPTURE_COUNT) return;
+  for (size_t i = 0; i < captures.size(); ++i) {
+    std::ofstream file(
+        directory / ("present-" + std::to_string(i) + "." + std::to_string(width) + "x" + std::to_string(height) + ".a2b10g10r10"),
+        std::ios::binary);
+    file.write(reinterpret_cast<const char*>(captures[i].data()), static_cast<std::streamsize>(captures[i].size() * sizeof(uint32_t)));
+  }
+  captures.clear();
+  reshade::log::message(reshade::log::level::info, "driveclub: present capture saved.");
 }
 #endif
 
@@ -542,6 +596,21 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         });
       }
 
+      const char* frame_generation = std::getenv("DC_FRAME_GEN");
+      encode_before_frame_generation = frame_generation != nullptr && std::string_view(frame_generation) == "dlss";
+      if (encode_before_frame_generation) {
+        // The images Frame Generation writes. Unlike the presenter's other frames the recomp creates them
+        // without the mutable format flag, so their format is typed here and the rules above skip them.
+        for (const auto& [width, height] : {std::pair{BACK_BUFFER, ANY}, std::pair{ANY, BACK_BUFFER}}) {
+          renodx::mods::swapchain::resource_upgrade_infos.push_back({
+              .old_format = reshade::api::format::r8g8b8a8_unorm,
+              .new_format = reshade::api::format::r16g16b16a16_float,
+              .dimensions = {.width = width, .height = height, .depth = ANY},
+              .usage_include = reshade::api::resource_usage::unordered_access,
+          });
+        }
+      }
+
       // Vulkan: guest pipelines carry their own push constants; append the injection after them.
       renodx::mods::shader::allow_multiple_push_constants = true;
       renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
@@ -550,7 +619,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       for (const auto& [hash, shader] : renodx::mods::shader::CustomShaders{__ALL_CUSTOM_SHADERS}) {
         if (hash == 0x2F15053C || hash == 0xB0DFAA64) {  // The recomp's present and HDR output passes.
-          custom_shaders.emplace(hash, shader);
+          if (encode_before_frame_generation) {
+            const std::span<const uint8_t> code = (hash == 0x2F15053C ? __present_encoded : __output_encoded);
+            custom_shaders.emplace(hash, renodx::mods::shader::CreateCustomShader(hash, code));
+          } else {
+            custom_shaders.emplace(hash, shader);
+          }
           continue;
         }
         guest_shaders.emplace(hash, shader.code);
@@ -561,6 +635,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::register_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
 #ifndef NDEBUG
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+      reshade::register_event<reshade::addon_event::reshade_present>(OnReShadePresentCapture);
 #endif
       break;
     }
@@ -569,6 +644,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         reshade::unregister_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
         reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
 #ifndef NDEBUG
+        reshade::unregister_event<reshade::addon_event::reshade_present>(OnReShadePresentCapture);
         reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
         // On process exit (lpv_reserved set) the bridge may already be unmapped: leave it.

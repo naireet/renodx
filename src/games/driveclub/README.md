@@ -124,7 +124,7 @@ The recomp has a native benchmark hook that drives an AI race with no input and 
 
 ```powershell
 $env:DC_BENCHMARK = 'track=canada_road_circuit_02_n,car=fe_458,tod=12,weather=Clear,seconds=600,timeout=420'
-& 'D:\DriveClub-Recomp\Launch-DriveClub-RenoDX.cmd' --play
+& 'D:\Recomps\DriveClub-Recomp\Launch-DriveClub-RenoDX.cmd' --play
 ```
 
 - `--play` skips the launcher window. `tod=<hour>` (22 for night), `weather=Clear|Cloudy|Overcast|Stormy`,
