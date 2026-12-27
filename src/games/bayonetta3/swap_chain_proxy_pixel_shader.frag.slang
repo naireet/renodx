@@ -16,6 +16,8 @@ float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
     : SV_TARGET {
   float4 color = t0.Sample(s0, uv);
   bool carrier = abs(t0.Load(int3(1, 1, 0)).a - CARRIER_MARKER) < 0.002f && abs(color.a - CARRIER_MARKER) >= 0.002f;
+  if (shader_injection.debug_mode == 2.f) return float4(renodx::draw::SwapChainPass(color.aaa, vpos.xy), 1.f);
+  if (shader_injection.debug_mode == 3.f) return float4(renodx::draw::SwapChainPass(float3(carrier ? 1.f : 0.f, max(color.r, max(color.g, color.b)), 0.f), vpos.xy), 1.f);
   if (carrier) {
     float max_channel = max(color.r, max(color.g, color.b));
     color.rgb *= 1.f + saturate(color.a) * 7.f * smoothstep(0.6f, 1.f, max_channel);

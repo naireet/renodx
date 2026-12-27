@@ -34,6 +34,7 @@
 #include "../../mods/swapchain.hpp"
 #include "../../templates/settings.hpp"
 #include "../../utils/bitwise.hpp"
+#include "../../utils/data.hpp"
 #include "../../utils/date.hpp"
 #include "../../utils/detour.hpp"
 #include "../../utils/hash.hpp"
@@ -198,18 +199,35 @@ void OnInitDevice(reshade::api::device* device) {
 
 // The window textures become RGBA16 UNORM, not float: the game's menus and HUD blend over them (alpha-over, additive and
 // reverse-subtract, RGB only) and need the 8-bit target's clamp to 0..1. Light above 1.0 rides in alpha
-// (fxaa_0x38ED1583.frag.vk.glsl) and the swapchain proxy restores it.
+// (fxaa_0x38ED1583.frag.vk.glsl) and the swapchain proxy restores it. No typeless anywhere: ReShade's Vulkan backend
+// creates R16G16B16A16 typeless as SFLOAT, which would reinterpret the UNORM writes.
 #define WINDOW_VIEW_UPGRADE(source, destination)                                                                   \
   {{reshade::api::resource_usage::shader_resource, reshade::api::format::source}, reshade::api::format::destination}, \
       {{reshade::api::resource_usage::unordered_access, reshade::api::format::source}, reshade::api::format::destination}, \
       {{reshade::api::resource_usage::render_target, reshade::api::format::source}, reshade::api::format::destination}
 const renodx::utils::resource::ResourceViewUpgradeMap WINDOW_VIEW_UPGRADES = {
-    WINDOW_VIEW_UPGRADE(r16g16b16a16_typeless, r16g16b16a16_typeless),
     WINDOW_VIEW_UPGRADE(r16g16b16a16_unorm, r16g16b16a16_unorm),
-    WINDOW_VIEW_UPGRADE(r8g8b8a8_typeless, r16g16b16a16_typeless),
+    WINDOW_VIEW_UPGRADE(r8g8b8a8_typeless, r16g16b16a16_unorm),
     WINDOW_VIEW_UPGRADE(r8g8b8a8_unorm, r16g16b16a16_unorm),
     WINDOW_VIEW_UPGRADE(r8g8b8a8_unorm_srgb, r16g16b16a16_unorm),
 };
+
+// RenoDX redirects the game's blit to the swapchain into the back buffer's clone. The window texture is a mutable
+// image (reported as typeless), so the redirect treats an RGBA16F clone as copy-compatible and copies its UNORM bits
+// as half floats. A clone in the same RGBA16 UNORM format makes that copy exact; the proxy samples the codes and the
+// alpha carrier from it. Runs after the swapchain mod's init_device, before any swapchain exists.
+void OnInitDeviceSwapChainClone(reshade::api::device* device) {
+  auto* swapchain_data = renodx::utils::data::Get<renodx::mods::swapchain::DeviceData>(device);
+  if (swapchain_data == nullptr) return;
+  swapchain_data->swap_chain_clone_info.new_format = reshade::api::format::r16g16b16a16_unorm;
+  swapchain_data->swap_chain_clone_info.view_upgrades = {
+      WINDOW_VIEW_UPGRADE(b8g8r8a8_typeless, r16g16b16a16_unorm),
+      WINDOW_VIEW_UPGRADE(b8g8r8a8_unorm, r16g16b16a16_unorm),
+      WINDOW_VIEW_UPGRADE(b8g8r8a8_unorm_srgb, r16g16b16a16_unorm),
+      WINDOW_VIEW_UPGRADE(r16g16b16a16_unorm, r16g16b16a16_unorm),
+  };
+}
+#undef WINDOW_VIEW_UPGRADE
 
 // The guest window textures are upgraded at creation (the rule in DllMain). One that rule missed, such as another
 // guest window size or a wider aspect ratio, is cloned the first time it is blitted to the swapchain: it shows that
@@ -495,6 +513,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     }
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
+      reshade::unregister_event<reshade::addon_event::init_device>(OnInitDeviceSwapChainClone);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       if (original_create_shader_module != nullptr) {
         renodx::utils::detour::Uninstall(std::array{
@@ -519,6 +538,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+    reshade::register_event<reshade::addon_event::init_device>(OnInitDeviceSwapChainClone);
     // After the resource upgrade's own copy handler, so the blit that finds a missed window texture still reads the
     // original and the new clone is first drawn into by the next frame.
     reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
