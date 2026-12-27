@@ -47,6 +47,8 @@ shadows) are there to taste.
   depth of field and vignette composite. The add-on goes by which passes run, not by the settings, so the
   first few frames after a live change can be wrong.
 - The size of the display doesn't matter: the output resolution is the recomp's setting.
+- After a live resolution switch the shadow directly under the car can show black stripes for a while. They are
+  there with the add-on's look off too; not checked without the add-on.
 - The brightest value the encoding holds is about 15x Game Brightness (1770 nits at 200 / peak 2300).
 - The recomp's calibration patterns and SDR / HDR compare split are gone.
 
@@ -67,4 +69,6 @@ being found (`renodx-dev` log line "composites edited 0"):
 ## Automation
 
 `FORZA_AUTOPRESS_FIFO=<file>` makes the game tail a plain file of `INPUT[:seconds]` lines (`START`,
-`A`, `RT:8`). Title → `START`, `A`, `A` → free roam. Point `--user_data_root` at a copy of the saves.
+`A`, `RT:8`). Title → `START`, `A`, `A` → free roam. Point `--user_data_root` at a copy of the saves. `CVAR:fh1_graphics_request=<n> <width> <height> 1 <mode>`
+(new `n` each time; `quality`, `dlss`, `dlaa`) switches resolution and DLSS mode live. Checked in the game this way:
+4K Quality, 1440p Performance and 4K DLAA in HDR, 1080p Quality and DLAA in SDR.
