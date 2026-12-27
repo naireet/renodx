@@ -174,6 +174,10 @@ int32_t __stdcall OnCreateShaderModule(void* device, const ShaderModuleCreateInf
 
 void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::vulkan || original_create_shader_module != nullptr) return;
+#ifndef NDEBUG
+  // Debug A/B: RENODX_BAYO3_NO_MODULES=1 keeps the game's tone maps.
+  if (std::getenv("RENODX_BAYO3_NO_MODULES") != nullptr) return;
+#endif
   const auto get_device_proc_address = reinterpret_cast<void*(__stdcall*)(void*, const char*)>(
       GetProcAddress(reshade::internal::get_reshade_module_handle(), "vkGetDeviceProcAddr"));
   if (get_device_proc_address == nullptr) {
@@ -210,6 +214,9 @@ bool OnCopyTextureRegion(
     const reshade::api::subresource_box* dest_box,
     reshade::api::filter_mode filter) {
   if (source.handle == 0u || !renodx::utils::swapchain::IsBackBuffer(dest)) return false;
+#ifndef NDEBUG
+  if (std::getenv("RENODX_BAYO3_NO_UPGRADE") != nullptr) return false;
+#endif
   reshade::api::resource_desc missed_desc = {};
   renodx::utils::resource::UpdateResourceInfo(source, [&missed_desc](renodx::utils::resource::ResourceInfo* info) {
     if (info->upgraded || info->clone_enabled || info->clone_target != nullptr) return;
