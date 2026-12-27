@@ -16,8 +16,10 @@ brightness. Built against **K2XPC 1.1.0** (dodoflump/K2XPC).
 ## How it works
 - The engine keeps "how far above white" per pixel in the alpha of its 8-bit front buffer: brightness is
   rgb x (1 + a x 15.9375), which its bloom, motion blur and depth of field use. The SDR picture ignores it.
-- `post_hd_0x1ED1E6D0.comp.vk.glsl`: K2XPC's post compute module (every op), unchanged except FINAL, which now
-  blends the front buffer in itself and writes that factor into alpha. Its full-size image is upgraded to RGBA16F.
+- `post_hd_0x1ED1E6D0.comp.vk.glsl`: K2XPC's post compute module (every op). FINAL now blends the front buffer in
+  itself and writes that factor into alpha; its full-size image is upgraded to RGBA16F. INTEGRATE and ADD keep the
+  bloom above white in their two glow images (upgraded to RGBA16F by creation order); every vanilla reader still
+  sees it clipped, and FINAL adds the rest to the factor, so the sun and lamps rise from halo to core.
 - `compose_0x9D4CF431.frag.slang`: the engine's last draw before the HUD (K2XPC program CE1376EE86C36C11). It
   adds lens reflections and grain as vanilla, decodes the over-white factor, tone maps with RenoDRT and writes
   the whole frame. The front buffer is upgraded to RGBA16F only where this draw renders (shader-keyed hotswap),
@@ -33,6 +35,8 @@ of the game's over-white brightness reaches the picture (0 = PS3 SDR highlights)
 - When K2XPC runs its post effects the other way (POST RESOLUTION ORIGINAL, or an unrecognised effect graph) the
   picture stays SDR.
 - Motion-blurred and out-of-focus areas keep the vanilla (SDR) brightness of their blur.
+- After a POST EFFECTS RESOLUTION change in game, the glow images are made again in 8 bits: the bloom clips at
+  white (a flatter sun) until the next start.
 
 ## Recapturing hashes after a K2XPC update
 1. `KZ_SPV_DUMP=<dir>` writes every engine pipeline's SPIR-V as `<K2XPC hash>.frag.spv`. The RenoDX hash is the

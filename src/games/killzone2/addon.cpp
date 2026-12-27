@@ -6,6 +6,7 @@
 #define ImTextureID                   ImU64
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -205,6 +206,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       // pinned to the picture height from port_settings.txt; a second rule on the back buffer catches surfaces made again after
       // a resolution change. The G-buffer shares format and size but has two samples except at MSAA OFF, which stays SDR.
       int picture_height = 0;
+      int post_height = 1080;
       int msaa = 0;
       {
         int argument_count = 0;
@@ -219,9 +221,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         int value = 0;
         while (port_settings >> key >> value) {
           if (key == "resolution") picture_height = value;
+          if (key == "post_resolution") post_height = value;
           if (key == "msaa") msaa = value;
         }
         if (const char* height = std::getenv("KZ_HEIGHT"); height != nullptr) picture_height = std::atoi(height);
+        if (const char* height = std::getenv("KZ_POST_HEIGHT"); height != nullptr) post_height = std::atoi(height);
         if (picture_height == 0) picture_height = GetSystemMetrics(SM_CYSCREEN);
       }
       reshade::log::message(reshade::log::level::info,
@@ -239,6 +243,22 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
               .min_dimensions = {.width = 1280, .height = 720, .depth = ANY},
               .usage_include = reshade::api::resource_usage::render_target,
               .samples = 1,
+          });
+        }
+      }
+
+      // The glow (post_hd's im.i[0] from INTEGRATE and im.i[1] from ADD, storage R8G8B8A8, 320T x 180T): RGBA16F keeps the bloom above
+      // white that the sun's overbright comes from. post_hd makes velocity, focus and glow images of that size in turns, so the glow
+      // ones are the 3rd and 6th; images made again after a POST EFFECTS RESOLUTION change stay 8-bit and the sun clips at white.
+      if (const int post_scale = post_height == 0 ? 1 : std::max(1, std::min(post_height, picture_height) / 360); post_scale >= 2) {
+        const int inner = post_scale == 6 ? 3 : post_scale == 4 ? 2 : post_scale;
+        for (const int32_t index : {2, 5}) {
+          renodx::mods::swapchain::resource_upgrade_infos.push_back({
+              .old_format = reshade::api::format::r8g8b8a8_unorm,
+              .new_format = reshade::api::format::r16g16b16a16_float,
+              .index = index,
+              .dimensions = {.width = static_cast<int16_t>(320 * inner), .height = static_cast<int16_t>(180 * inner), .depth = renodx::utils::resource::ResourceUpgradeInfo::ANY},
+              .usage_include = reshade::api::resource_usage::unordered_access,
           });
         }
       }

@@ -18,6 +18,8 @@ layout(push_constant) uniform K { int w, h, n, at; float a, b, c, d; int flags, 
 #define PAR(k) par.v[(k) >> 2][(k) & 3]
 const vec3 LUM = vec3(0.299999982, 0.589999974, 0.109999999);
 void put(ivec2 p, vec4 v) { imageStore(narrow, p, floor(clamp(v, 0.0, 255.0) + 0.002) / 255.0); }
+// RenoDX: as put, but colour above 255 is kept for the overbright where the image is upgraded to RGBA16F (the glow, INTEGRATE and ADD); in 8 bits it clips as before.
+void put_over(ivec2 p, vec4 v) { vec4 q = floor(clamp(v, 0.0, 255.0) + 0.002); imageStore(narrow, p, vec4(mix(q.rgb, v.rgb, greaterThan(v.rgb, vec3(255.0))), q.a) / 255.0); }
 vec4 fixed4(vec4 v) { return floor(clamp(v, 0.0, 4095.9) * 16.0 + 0.02) / 16.0; } // the console rounds down at every step; without that the glow comes out half a step of 255 brighter
 vec4 texel(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), textureSize(t, 0) - 1), 0); }
 float curve(int at, float d) { int i = int(d); return mix(PAR(at + i), PAR(at + min(i + 1, 127)), d - float(i)); }
@@ -41,15 +43,18 @@ void main() {
   } else if (OP == UP_ADD) { // a level of the glow with its strength (par[at]), and the sum of the smaller ones, half as large, on top (par[n])
     imageStore(wide, p, fixed4(fixed4(texelFetch(A, p, 0) * par.v[at]) + fixed4(textureLod(B, (vec2(p) + 0.5) * 0.5 / vec2(textureSize(B, 0)), 0.0) * par.v[n])));
   } else if (OP == INTEGRATE) { // the same for the largest level, and back to 8 bits; a: the strength of the whole
-    vec4 s = fixed4(texelFetch(A, p, 0) * par.v[at]) + fixed4(textureLod(B, (vec2(p) + 0.5) * 0.5 / vec2(textureSize(B, 0)), 0.0) * par.v[n]); vec3 t = min(floor(s.rgb + 0.01) * a, vec3(1.0)); put(p, vec4(t, dot(t, LUM)) * 255.0);
+    vec4 s = fixed4(texelFetch(A, p, 0) * par.v[at]) + fixed4(textureLod(B, (vec2(p) + 0.5) * 0.5 / vec2(textureSize(B, 0)), 0.0) * par.v[n]); vec3 u = floor(s.rgb + 0.01) * a, t = min(u, vec3(1.0)); put_over(p, vec4(u, dot(t, LUM)) * 255.0);
   } else if (OP == LENS_IN) { // half as large, dark towards the edge
-    vec2 q = uv * 2.0 - 1.0 / size - 1.0; float d2 = dot(q, q); d2 *= d2; put(p, vec4(floor(textureLod(A, uv, 0.0).rgb * 255.0 + 0.5) * clamp(1.0 - d2 * d2, 0.0, 1.0), 0));
+    // RenoDX: the mean of the 2x2 pixels the console's bilinear read lands between, each clipped to white, as A may hold more (put_over).
+    vec2 q = uv * 2.0 - 1.0 / size - 1.0; float d2 = dot(q, q); d2 *= d2; vec3 m = vec3(0); for (int k = 0; k < 4; k++) m += min(texel(A, p * 2 + ivec2(k & 1, k >> 1)).rgb, vec3(1.0));
+    put(p, vec4(floor(m * (255.0 / 4.0) + 0.5) * clamp(1.0 - d2 * d2, 0.0, 1.0), 0));
   } else if (OP == LENS) { // eight reflections of the picture, scaled about its middle
     const vec3 TINT[8] = { vec3(21, 9, 27), vec3(16, 12, 30), vec3(12, 16, 24), vec3(24, 21, 21), vec3(30, 21, 12), vec3(30, 9, 6), vec3(30, 18, 9), vec3(30, 9, 6) };
     const float AT[8] = { -0.238095239, -0.277777761, -0.384615391, -0.555555522, -0.714285672, -0.769230783, 2.5, 1.25 };
     vec3 s = vec3(0); for (int k = 0; k < 8; k++) s += textureLod(A, (uv - 0.5) * 2.0 * AT[k] + 0.5, 0.0).rgb * TINT[k]; put(p, vec4(s * (255.0 / 256.0), 0));
   } else if (OP == ADD) { // flags 1: A counts, 2: B counts
-    vec4 s = vec4(0); if ((flags & 1) != 0) s += texelFetch(A, p, 0) * 255.0; if ((flags & 2) != 0) s += textureLod(B, uv, 0.0) * 255.0; put(p, s);
+    // RenoDX: A rounded, not floored (RGBA16F holds k/255 a little below it), and kept above white.
+    vec4 s = vec4(0); if ((flags & 1) != 0) s += floor(texelFetch(A, p, 0) * 255.0 + 0.5); if ((flags & 2) != 0) s += textureLod(B, uv, 0.0) * 255.0; put_over(p, s);
   } else if (OP == GRAIN) { // how strong the grain is, by brightness: the mean of 2n x 2n samples between four pixels each; flags 1: FILM GRAIN off, 2: LENS REFLECTIONS off
     vec3 s = vec3(0); vec2 one = 1.0 / vec2(textureSize(A, 0)); if ((flags & 1) == 0) for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) s += textureLod(A, vec2((p * n + ivec2(x, y)) * 2 + 1) * one, 0.0).rgb;
     float l = dot(s / float(n * n), LUM), g = min(curve(at, clamp(l * 127.0 - 0.5, 0.0, 127.0)) * 2.0, 255.0); put(p, vec4((flags & 2) != 0 ? vec3(0) : texelFetch(B, p, 0).rgb * 255.0, (flags & 1) != 0 ? 0.0 : g));
@@ -74,12 +79,21 @@ void main() {
         if (reach >= 2.0) { s = textureLod(D, uv, 0.0); if (s.a > 0.01) s.rgb /= s.a; else s.a = 0.0; }
         if (s.a == 0.0) { for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { if (x * x + y * y > 10) continue; ivec2 q = ivec2(floor(vec2(p) + vec2(x, y) * vec2(rx, ry) * reach + 0.5)); vec4 k = texel(A, q); s += vec4(k.rgb, 1.0) * weight(k.a) * textureLod(C, (vec2(q) + 0.5) / size, 0.0).a; } s.rgb /= max(s.a, 1e-4); }
         o = floor(min(o * (1.0 - t) + vec4(min(s.rgb, vec3(1.0)) * 255.0, 255.0) * t + 0.002, vec4(255))); } }
-    if ((flags & 4) != 0) { vec4 g = floor(textureLod(E, uv, 0.0) * 255.0 + 0.02); o = min(floor(o * (256.0 - g.a) / 256.0) + g, vec4(255)); }
+    float cover = o.a / 255.0; vec3 glow = vec3(0); // RenoDX: what motion blur and depth of field cover, and the glow above white
+    if ((flags & 4) != 0) {
+      // RenoDX: E can hold the glow above white (put_over). The console's bilinear read sees it clipped, so filter by hand: clipped for the blend, the rest for the overbright.
+      vec2 f = uv * vec2(textureSize(E, 0)) - 0.5; ivec2 q = ivec2(floor(f)); f -= vec2(q);
+      vec4 e00 = texel(E, q), e10 = texel(E, q + ivec2(1, 0)), e01 = texel(E, q + ivec2(0, 1)), e11 = texel(E, q + ivec2(1, 1));
+      vec4 e = mix(mix(min(e00, 1.0), min(e10, 1.0), f.x), mix(min(e01, 1.0), min(e11, 1.0), f.x), f.y);
+      glow = mix(mix(e00.rgb, e10.rgb, f.x), mix(e01.rgb, e11.rgb, f.x), f.y) - e.rgb;
+      vec4 g = floor(e * 255.0 + 0.02); o = min(floor(o * (256.0 - g.a) / 256.0) + g, vec4(255)); }
     // RenoDX: the picture A is the front buffer the engine's compose blends this over (dst * (1 - o.a)). That blend happens here so the
-    // replaced compose (0x9D4CF431) writes the whole frame. Alpha carries how far above white the visible share of the picture is
-    // (1 + a * 15.9375 where the effects don't cover it). rgb stays the vanilla result.
+    // replaced compose (0x9D4CF431) writes the whole frame. Alpha carries how much brighter than this vanilla rgb the pixel is: the picture's
+    // own overbright (1 + a * 15.9375) where motion blur and depth of field don't cover it, and the glow above white. The bloom doesn't hide
+    // the overbright under it: the console's blend puts its clipped glow there instead, which left the sun a flat disc at white.
     vec4 picture = texelFetch(A, p, 0); o /= 255.0;
     vec3 rgb = picture.rgb * (1.0 - o.a) + o.rgb;
-    imageStore(narrow, p, vec4(rgb, 1.0 + (weight(picture.a) - 1.0) * (1.0 - o.a)));
+    float overbright = (weight(picture.a) - 1.0) * (1.0 - cover) + dot(glow, LUM) / max(dot(rgb, LUM), 1.0 / 255.0);
+    imageStore(narrow, p, vec4(rgb, 1.0 + overbright));
   }
 }
