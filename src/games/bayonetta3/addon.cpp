@@ -356,6 +356,55 @@ void OnPresentTopology(
     const reshade::api::rect* dirty_rects) {
   ++debug_presents;
 }
+
+// Debug builds only: what reads an upgraded image as something other than RGBA16F (the broken main menu).
+bool OnCopyFormatMismatch(
+    reshade::api::command_list* cmd_list,
+    reshade::api::resource source,
+    uint32_t source_subresource,
+    const reshade::api::subresource_box* source_box,
+    reshade::api::resource dest,
+    uint32_t dest_subresource,
+    const reshade::api::subresource_box* dest_box,
+    reshade::api::filter_mode filter) {
+  if (source.handle == 0u || dest.handle == 0u) return false;
+  reshade::api::resource_desc source_desc = {};
+  reshade::api::resource_desc dest_desc = {};
+  renodx::utils::resource::GetResourceInfo(source, [&](const renodx::utils::resource::ResourceInfo& info) { source_desc = info.desc; });
+  renodx::utils::resource::GetResourceInfo(dest, [&](const renodx::utils::resource::ResourceInfo& info) { dest_desc = info.desc; });
+  if (source_desc.texture.format == dest_desc.texture.format) return false;
+  static std::atomic<uint32_t> logged = 0;
+  if (logged.fetch_add(1) >= 200) return false;
+  std::stringstream s;
+  s << "bayonetta3: copy " << (dest_box == nullptr && source_box == nullptr ? "whole " : "region ") << source_desc.texture.width << "x"
+    << source_desc.texture.height << " " << source_desc.texture.format << " -> " << dest_desc.texture.width << "x"
+    << dest_desc.texture.height << " " << dest_desc.texture.format << " filter " << static_cast<int>(filter)
+    << " back buffer dest " << renodx::utils::swapchain::IsBackBuffer(dest) << " present " << debug_presents.load();
+  reshade::log::message(reshade::log::level::info, s.str().c_str());
+  return false;
+}
+
+void OnInitViewOfUpgraded(
+    reshade::api::device* device,
+    reshade::api::resource resource,
+    reshade::api::resource_usage usage_type,
+    const reshade::api::resource_view_desc& desc,
+    reshade::api::resource_view view) {
+  if (resource.handle == 0u) return;
+  if (desc.format == reshade::api::format::r16g16b16a16_float || desc.format == reshade::api::format::r16g16b16a16_typeless) return;
+  reshade::api::resource_desc resource_desc = {};
+  renodx::utils::resource::GetResourceInfo(resource, [&](const renodx::utils::resource::ResourceInfo& info) { resource_desc = info.desc; });
+  if (resource_desc.texture.format != reshade::api::format::r16g16b16a16_typeless
+      && resource_desc.texture.format != reshade::api::format::r16g16b16a16_float) {
+    return;
+  }
+  static std::atomic<uint32_t> logged = 0;
+  if (logged.fetch_add(1) >= 200) return;
+  std::stringstream s;
+  s << "bayonetta3: view " << desc.format << " usage " << static_cast<uint32_t>(usage_type) << " on upgraded "
+    << resource_desc.texture.width << "x" << resource_desc.texture.height << " present " << debug_presents.load();
+  reshade::log::message(reshade::log::level::info, s.str().c_str());
+}
 #endif
 
 }  // namespace
@@ -372,6 +421,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       renodx::mods::swapchain::SetUseHDR10(true);
       renodx::mods::swapchain::use_resource_cloning = true;
+      // Anything the recomp copies an upgraded target into (menu snapshots of the scene behind them, feedback copies)
+      // gets an RGBA16F clone instead of a bit copy into RGBA8, and the readers of that image use the clone.
+      renodx::mods::swapchain::use_auto_cloning = true;
       renodx::mods::swapchain::swap_chain_proxy_vertex_shader = __swap_chain_proxy_vertex_shader;
       renodx::mods::swapchain::swap_chain_proxy_pixel_shader = __swap_chain_proxy_pixel_shader;
       renodx::mods::swapchain::swapchain_proxy_compatibility_mode = false;
@@ -424,6 +476,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::unregister_event<reshade::addon_event::present>(OnPresentTopology);
       reshade::unregister_event<reshade::addon_event::init_resource>(OnInitResourceTopology);
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegionTopology);
+      reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyFormatMismatch);
+      reshade::unregister_event<reshade::addon_event::init_resource_view>(OnInitViewOfUpgraded);
 #endif
       break;
   }
@@ -441,6 +495,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::register_event<reshade::addon_event::present>(OnPresentTopology);
     reshade::register_event<reshade::addon_event::init_resource>(OnInitResourceTopology);
     reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegionTopology);
+    reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyFormatMismatch);
+    reshade::register_event<reshade::addon_event::init_resource_view>(OnInitViewOfUpgraded);
 #endif
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     reshade::unregister_addon(h_module);
