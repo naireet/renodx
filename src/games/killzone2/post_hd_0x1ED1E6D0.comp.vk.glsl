@@ -20,6 +20,7 @@ const vec3 LUM = vec3(0.299999982, 0.589999974, 0.109999999);
 void put(ivec2 p, vec4 v) { imageStore(narrow, p, floor(clamp(v, 0.0, 255.0) + 0.002) / 255.0); }
 // RenoDX: as put, but colour above 255 is kept for the overbright where the image is upgraded to RGBA16F (the glow, INTEGRATE and ADD); in 8 bits it clips as before.
 void put_over(ivec2 p, vec4 v) { vec4 q = floor(clamp(v, 0.0, 255.0) + 0.002); imageStore(narrow, p, vec4(mix(q.rgb, v.rgb, greaterThan(v.rgb, vec3(255.0))), q.a) / 255.0); }
+vec4 clip8(vec4 t) { return floor(min(t, 1.0) * 255.0 + 0.5); } // RenoDX: what 8 bits held of a put_over texel, in steps of 255 (RGBA16F holds k/255 only nearly)
 vec4 fixed4(vec4 v) { return floor(clamp(v, 0.0, 4095.9) * 16.0 + 0.02) / 16.0; } // the console rounds down at every step; without that the glow comes out half a step of 255 brighter
 vec4 texel(sampler2D t, ivec2 p) { return texelFetch(t, clamp(p, ivec2(0), textureSize(t, 0) - 1), 0); }
 float curve(int at, float d) { int i = int(d); return mix(PAR(at + i), PAR(at + min(i + 1, 127)), d - float(i)); }
@@ -45,9 +46,9 @@ void main() {
   } else if (OP == INTEGRATE) { // the same for the largest level, and back to 8 bits; a: the strength of the whole
     vec4 s = fixed4(texelFetch(A, p, 0) * par.v[at]) + fixed4(textureLod(B, (vec2(p) + 0.5) * 0.5 / vec2(textureSize(B, 0)), 0.0) * par.v[n]); vec3 u = floor(s.rgb + 0.01) * a, t = min(u, vec3(1.0)); put_over(p, vec4(u, dot(t, LUM)) * 255.0);
   } else if (OP == LENS_IN) { // half as large, dark towards the edge
-    // RenoDX: the mean of the 2x2 pixels the console's bilinear read lands between, each clipped to white, as A may hold more (put_over).
-    vec2 q = uv * 2.0 - 1.0 / size - 1.0; float d2 = dot(q, q); d2 *= d2; vec3 m = vec3(0); for (int k = 0; k < 4; k++) m += min(texel(A, p * 2 + ivec2(k & 1, k >> 1)).rgb, vec3(1.0));
-    put(p, vec4(floor(m * (255.0 / 4.0) + 0.5) * clamp(1.0 - d2 * d2, 0.0, 1.0), 0));
+    // RenoDX: the mean of the 2x2 pixels the console's bilinear read lands between, each as 8 bits held it, as A may hold more (put_over).
+    vec2 q = uv * 2.0 - 1.0 / size - 1.0; float d2 = dot(q, q); d2 *= d2; vec3 m = vec3(0); for (int k = 0; k < 4; k++) m += clip8(texel(A, p * 2 + ivec2(k & 1, k >> 1))).rgb;
+    put(p, vec4(floor(m * 0.25 + 0.5) * clamp(1.0 - d2 * d2, 0.0, 1.0), 0));
   } else if (OP == LENS) { // eight reflections of the picture, scaled about its middle
     const vec3 TINT[8] = { vec3(21, 9, 27), vec3(16, 12, 30), vec3(12, 16, 24), vec3(24, 21, 21), vec3(30, 21, 12), vec3(30, 9, 6), vec3(30, 18, 9), vec3(30, 9, 6) };
     const float AT[8] = { -0.238095239, -0.277777761, -0.384615391, -0.555555522, -0.714285672, -0.769230783, 2.5, 1.25 };
@@ -84,8 +85,8 @@ void main() {
       // RenoDX: E can hold the glow above white (put_over). The console's bilinear read sees it clipped, so filter by hand: clipped for the blend, the rest for the overbright.
       vec2 f = uv * vec2(textureSize(E, 0)) - 0.5; ivec2 q = ivec2(floor(f)); f -= vec2(q);
       vec4 e00 = texel(E, q), e10 = texel(E, q + ivec2(1, 0)), e01 = texel(E, q + ivec2(0, 1)), e11 = texel(E, q + ivec2(1, 1));
-      vec4 e = mix(mix(min(e00, 1.0), min(e10, 1.0), f.x), mix(min(e01, 1.0), min(e11, 1.0), f.x), f.y);
-      glow = mix(mix(e00.rgb, e10.rgb, f.x), mix(e01.rgb, e11.rgb, f.x), f.y) - e.rgb;
+      vec4 e = mix(mix(clip8(e00), clip8(e10), f.x), mix(clip8(e01), clip8(e11), f.x), f.y) / 255.0;
+      glow = mix(mix(max(e00.rgb - 1.0, 0.0), max(e10.rgb - 1.0, 0.0), f.x), mix(max(e01.rgb - 1.0, 0.0), max(e11.rgb - 1.0, 0.0), f.x), f.y);
       vec4 g = floor(e * 255.0 + 0.02); o = min(floor(o * (256.0 - g.a) / 256.0) + g, vec4(255)); }
     // RenoDX: the picture A is the front buffer the engine's compose blends this over (dst * (1 - o.a)). That blend happens here so the
     // replaced compose (0x9D4CF431) writes the whole frame. Alpha carries how much brighter than this vanilla rgb the pixel is: the picture's

@@ -17,9 +17,11 @@ brightness. Built against **K2XPC 1.1.0** (dodoflump/K2XPC).
 - The engine keeps "how far above white" per pixel in the alpha of its 8-bit front buffer: brightness is
   rgb x (1 + a x 15.9375), which its bloom, motion blur and depth of field use. The SDR picture ignores it.
 - `post_hd_0x1ED1E6D0.comp.vk.glsl`: K2XPC's post compute module (every op). FINAL now blends the front buffer in
-  itself and writes that factor into alpha; its full-size image is upgraded to RGBA16F. INTEGRATE and ADD keep the
-  bloom above white in their two glow images (upgraded to RGBA16F by creation order); every vanilla reader still
-  sees it clipped, and FINAL adds the rest to the factor, so the sun and lamps rise from halo to core.
+  itself and writes that factor into alpha. INTEGRATE and ADD keep the bloom above white in their two glow images;
+  every vanilla reader still sees it as 8 bits held it, and FINAL adds the rest to the factor, so the sun and lamps
+  rise from halo to core. The add-on upgrades FINAL's image and the two glow images to RGBA16F by recognising the
+  order post_hd makes its image set in, at any POST EFFECTS RESOLUTION and screen shape, and again after a change
+  in game (ReShade.log: "post effects at WxH, glow and FINAL images to RGBA16F").
 - `compose_0x9D4CF431.frag.slang`: the engine's last draw before the HUD (K2XPC program CE1376EE86C36C11). It
   adds lens reflections and grain as vanilla, decodes the over-white factor, tone maps with RenoDRT and writes
   the whole frame. The front buffer is upgraded to RGBA16F only where this draw renders (shader-keyed hotswap),
@@ -35,14 +37,14 @@ of the game's over-white brightness reaches the picture (0 = PS3 SDR highlights)
 - When K2XPC runs its post effects the other way (POST RESOLUTION ORIGINAL, or an unrecognised effect graph) the
   picture stays SDR.
 - Motion-blurred and out-of-focus areas keep the vanilla (SDR) brightness of their blur.
-- After a POST EFFECTS RESOLUTION change in game, the glow images are made again in 8 bits: the bloom clips at
-  white (a flatter sun) until the next start.
 
 ## Recapturing hashes after a K2XPC update
 1. `KZ_SPV_DUMP=<dir>` writes every engine pipeline's SPIR-V as `<K2XPC hash>.frag.spv`. The RenoDX hash is the
    CRC32 of the file. The compose is K2XPC program `CE1376EE86C36C11`.
 2. The post compute module is K2XPC host code: the DevKit lists it as the compute shader of the ~30 dispatches
-   just before the compose. Re-copy `runtime/src/gpu/glsl/post_hd.comp` and re-apply the FINAL change.
+   just before the compose. Re-copy `runtime/src/gpu/glsl/post_hd.comp` and re-apply the RenoDX changes (marked).
+3. If `post_hd.cpp`'s `images()` changes the order it makes its images in, update `OnCreatePostImage` in
+   `addon.cpp`; ReShade.log then shows "not recognised" or no "post effects at" line.
 
 ## Automation
 - Run a staged copy (`K2XPC.exe <Update>\USRDIR\EBOOT.elf <userdata copy>`) with `KZ_DISC`, `KZ_PROGRAMS`,

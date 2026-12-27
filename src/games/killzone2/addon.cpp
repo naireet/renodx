@@ -6,13 +6,15 @@
 #define ImTextureID                   ImU64
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
-#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_set>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -131,6 +133,101 @@ void OnPresetOff() {
   });
 }
 
+// post_hd's storage images (R8G8B8A8, always 16:9; their size follows POST EFFECTS RESOLUTION, not the screen). images() makes a
+// set in one order each time that setting changes: velocity, focus, glow (320T x 180T) and lens (160T x 90T) twice, the lens
+// input, the far discs, FINAL's image (640S x 360S), the grain. A glow image is the only third one in a row of one size, and
+// FINAL's is the fourth after the second glow. Both go to RGBA16F: FINAL's for the overbright factor, the glow (INTEGRATE, ADD)
+// for the bloom above white. The others stay 8-bit, as their readers count in whole steps of 255.
+struct PostImages {
+  std::mutex mutex;
+  std::unordered_set<uint64_t> upgraded;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t glow_width = 0;
+  int run = 0;
+  int glows = 0;
+  int since_glow = 0;
+};
+PostImages post_images;
+thread_local bool post_image_pending = false;
+
+bool OnCreatePostImage(
+    reshade::api::device* device,
+    reshade::api::resource_desc& desc,
+    reshade::api::subresource_data* initial_data,
+    reshade::api::resource_usage initial_state) {
+  post_image_pending = false;
+  if (desc.type != reshade::api::resource_type::texture_2d
+      || desc.texture.format != reshade::api::format::r8g8b8a8_unorm
+      || !renodx::utils::bitwise::HasAnyFlag(desc.usage, reshade::api::resource_usage::unordered_access)) {
+    return false;
+  }
+  const uint32_t width = desc.texture.width;
+  const uint32_t height = desc.texture.height;
+  const std::string size = std::to_string(width) + "x" + std::to_string(height);
+  std::scoped_lock lock(post_images.mutex);
+  auto& s = post_images;
+  if (width == s.width && height == s.height) {
+    ++s.run;
+  } else {
+    s.width = width;
+    s.height = height;
+    s.run = 1;
+  }
+  ++s.since_glow;
+  if (width * 9 != height * 16) return false;
+  if (s.run == 3) {
+    if (s.glows == 1 && s.since_glow != 4) {
+      reshade::log::message(reshade::log::level::warning, ("killzone2: post effects images at " + size + " out of order: the bloom may clip at white.").c_str());
+    }
+    s.glows = s.glows == 1 && s.since_glow == 4 ? 2 : 1;
+    s.since_glow = 0;
+    s.glow_width = width;
+  } else if (s.glows == 2 && s.since_glow == 4) {
+    s.glows = 0;
+    if (width < s.glow_width * 2) {
+      reshade::log::message(reshade::log::level::warning,
+                            ("killzone2: post effects image " + size + " not recognised as FINAL's: the picture stays SDR.").c_str());
+      return false;
+    }
+    reshade::log::message(reshade::log::level::info, ("killzone2: post effects at " + size + ", glow and FINAL images to RGBA16F.").c_str());
+  } else {
+    return false;
+  }
+  desc.texture.format = reshade::api::format::r16g16b16a16_float;
+  post_image_pending = true;
+  return true;
+}
+
+void OnInitPostImage(
+    reshade::api::device* device,
+    const reshade::api::resource_desc& desc,
+    const reshade::api::subresource_data* initial_data,
+    reshade::api::resource_usage initial_state,
+    reshade::api::resource resource) {
+  if (!post_image_pending) return;
+  post_image_pending = false;
+  std::scoped_lock lock(post_images.mutex);
+  post_images.upgraded.insert(resource.handle);
+}
+
+void OnDestroyPostImage(reshade::api::device* device, reshade::api::resource resource) {
+  std::scoped_lock lock(post_images.mutex);
+  post_images.upgraded.erase(resource.handle);
+}
+
+bool OnCreatePostImageView(
+    reshade::api::device* device,
+    reshade::api::resource resource,
+    reshade::api::resource_usage usage_type,
+    reshade::api::resource_view_desc& desc) {
+  if (desc.format == reshade::api::format::r16g16b16a16_float) return false;
+  std::scoped_lock lock(post_images.mutex);
+  if (!post_images.upgraded.contains(resource.handle)) return false;
+  desc.format = reshade::api::format::r16g16b16a16_float;
+  return true;
+}
+
 #ifndef NDEBUG
 // Debug builds only: <exe dir>\renodx-dev\killzone2-override.ini (Key=value lines) is applied to
 // the live settings when it changes, so unattended captures can A/B settings without the overlay.
@@ -193,20 +290,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::swapchain::prevent_full_screen = false;
       renodx::mods::swapchain::force_borderless = false;
 
-      // The post FINAL image (storage R8G8B8A8, picture size): the replaced pass writes the whole frame and its overbright
-      // factor into it. Only FINAL writes an image of the full picture size; the other post images are a quarter of it.
-      renodx::mods::swapchain::resource_upgrade_infos.push_back({
-          .old_format = reshade::api::format::r8g8b8a8_unorm,
-          .new_format = reshade::api::format::r16g16b16a16_float,
-          .usage_include = reshade::api::resource_usage::unordered_access,
-      });
       // The front buffer (B8G8R8A8, picture size, one sample): the compose and the HUD draw into it and K2XPC blits it to the
       // screen. It is upgraded when created, not cloned later: a clone promoted mid-game left the scene copies in the original
       // and showed a stale frame (2026-12-26). K2XPC creates it at its first flip, before the swap chain exists, so the rule is
       // pinned to the picture height from port_settings.txt; a second rule on the back buffer catches surfaces made again after
       // a resolution change. The G-buffer shares format and size but has two samples except at MSAA OFF, which stays SDR.
       int picture_height = 0;
-      int post_height = 1080;
       int msaa = 0;
       {
         int argument_count = 0;
@@ -221,11 +310,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         int value = 0;
         while (port_settings >> key >> value) {
           if (key == "resolution") picture_height = value;
-          if (key == "post_resolution") post_height = value;
           if (key == "msaa") msaa = value;
         }
         if (const char* height = std::getenv("KZ_HEIGHT"); height != nullptr) picture_height = std::atoi(height);
-        if (const char* height = std::getenv("KZ_POST_HEIGHT"); height != nullptr) post_height = std::atoi(height);
         if (picture_height == 0) picture_height = GetSystemMetrics(SM_CYSCREEN);
       }
       reshade::log::message(reshade::log::level::info,
@@ -247,21 +334,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         }
       }
 
-      // The glow (post_hd's im.i[0] from INTEGRATE and im.i[1] from ADD, storage R8G8B8A8, 320T x 180T): RGBA16F keeps the bloom above
-      // white that the sun's overbright comes from. post_hd makes velocity, focus and glow images of that size in turns, so the glow
-      // ones are the 3rd and 6th; images made again after a POST EFFECTS RESOLUTION change stay 8-bit and the sun clips at white.
-      if (const int post_scale = post_height == 0 ? 1 : std::max(1, std::min(post_height, picture_height) / 360); post_scale >= 2) {
-        const int inner = post_scale == 6 ? 3 : post_scale == 4 ? 2 : post_scale;
-        for (const int32_t index : {2, 5}) {
-          renodx::mods::swapchain::resource_upgrade_infos.push_back({
-              .old_format = reshade::api::format::r8g8b8a8_unorm,
-              .new_format = reshade::api::format::r16g16b16a16_float,
-              .index = index,
-              .dimensions = {.width = static_cast<int16_t>(320 * inner), .height = static_cast<int16_t>(180 * inner), .depth = renodx::utils::resource::ResourceUpgradeInfo::ANY},
-              .usage_include = reshade::api::resource_usage::unordered_access,
-          });
-        }
-      }
+      reshade::register_event<reshade::addon_event::create_resource>(OnCreatePostImage);
+      reshade::register_event<reshade::addon_event::init_resource>(OnInitPostImage);
+      reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
+      reshade::register_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
 
       // Vulkan: engine pipelines carry a 64-byte fragment push constant range; append after it.
       renodx::mods::shader::allow_multiple_push_constants = true;
@@ -277,6 +353,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 #ifndef NDEBUG
         reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
+        reshade::unregister_event<reshade::addon_event::create_resource>(OnCreatePostImage);
+        reshade::unregister_event<reshade::addon_event::init_resource>(OnInitPostImage);
+        reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
+        reshade::unregister_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
         renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
         renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
       }
