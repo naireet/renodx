@@ -1,8 +1,8 @@
 # Forza Motorsport 4 (PC static recomp)
 
 RenoDX HDR for [i2kiselev/fm4-static-recomp](https://github.com/i2kiselev/fm4-static-recomp)
-**0.4.0** (ShiftGlue SDK `910f900c`, Vulkan). Hashes are tied to the SDK's shader translator (see
-[Recapturing hashes](#recapturing-hashes-after-a-recomp-update)).
+**0.4.0** (ShiftGlue SDK `910f900c`, Vulkan), at any resolution scale (see
+[After a recomp update](#after-a-recomp-update)).
 
 ## How it works
 
@@ -96,9 +96,17 @@ menu, RIGHT ×3 + A (Free Play), A (Quick Race), A (Abarth), A (131, paint showr
 A (assists), A (Bernese Alps), A (Festival Circuit, ~40 s load + fly-by), START, A (Start Race, 10 s),
 A ×3 at 3 s (intro cameras) → race with HUD.
 
+Tsukuba (low sun): RIGHT ×24 in the track list. On the grid the right stick held at `RX=-0.7 RY=-0.7`
+looks from the standing car into the sun, over sunlit asphalt, lines and kerb: a fixed view for comparisons.
+`--fm4_dev_tools=true` opens the pipe `\\.\pipe\fm4dev` (`press`, `shot`, `cvar`; see the recomp's
+`src/dev_channel.h`); `cvar resolution_scale 3` switches the scale live in about 25 s.
+
 ## Verification (manual)
 
 Build `fm4` (`build\Release\renodx-fm4.addon64`), deploy next to `fm4_static_recomp.exe`, start
 with `present_hdr = true`. ReShade.log should list `fm4: first composite edited.`,
 `fm4: first road surface edited.` and `fm4: swapchain color space 2, HDR output`. In a race the sky and sun reflections exceed UI white,
 the HUD sits at UI Brightness, and Tone Mapper Vanilla reproduces the SDR picture.
+
+Checked in the game at 2x and, switched live, 3x with DLSS: showroom, fly-by, and the Tsukuba view above at
+peaks 600 and 2300. The other scales were only checked offline, on the translated shaders.
