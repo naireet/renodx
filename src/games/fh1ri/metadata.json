@@ -3,7 +3,7 @@
   "id": "fh1ri",
   "title": "Forza Horizon (ReImagined static recomp)",
   "status": "experimental",
-  "summary": "Forza Horizon running under ForzaHorizon1-ReImagined 0.5.0 (ReXGlue SDK, Vulkan, xenos plugin). Shader hashes are tied to the recomp's runtime SPIR-V translation and its host passes.",
+  "summary": "Forza Horizon running under ForzaHorizon1-ReImagined 0.5.0 (ReXGlue SDK, Vulkan, xenos plugin). Game shaders are recognised by their microcode at any render scale; host passes by fixed hashes.",
   "deploy": {
     "game_exe": "forza.exe",
     "process_name": "forza.exe",
@@ -13,7 +13,7 @@
     ],
     "detection": {
       "default_install_paths": [
-        "D:\\FH1-ReImagined\\data\\runtime"
+        "D:\\Recomps\\FH1-ReImagined\\data\\runtime"
       ]
     }
   }
