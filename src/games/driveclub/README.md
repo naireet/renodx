@@ -40,6 +40,7 @@ recomp's environment variables and DLSS interface and changed its shaders.
     expected to show at peak brightness (not tested).
   - 3x and 4x are not tested. FSR 3.1 Frame Generation and the MFG Unlocker modes (Streamline) are not
     handled.
+
 The recomp's own passes are matched by the CRC32 of their SPIR-V, which a recomp update can change. Find
 them offline by scanning `DriveClubGame.exe` for the embedded module. The game's shaders are matched by
 the guest shader ID instead, an `OpString` in the translated SPIR-V that stays the same across recomp
@@ -91,11 +92,19 @@ The five unseen ones are ported from the 0.4.2 shaders. `ReShade.log` lists each
   resets grading. **Output Mode: SDR** limits the picture to paper white for a quick A/B.
 - **Temperature** and **Tint** (Color Grading, 50 = the game's own D65 white) warm/cool and magenta/green the picture
   with a Bradford white-balance shift. Not in the original game; ignored with Tone Mapper set to Vanilla.
+- **Menu Bloom** (Effects, 50 = the original game) sets the bloom of the 3D scene behind the menus, such as the
+  car select, in place of **Bloom**. Lower removes the haze around bright cars there. Races keep **Bloom**. The
+  mod tells the two apart by the loaded track in game memory (game version 1.28, as the recomp's Discord status
+  does): `ReShade.log` shows `driveclub: track "canada_landscape_gui", Menu Bloom`. If it can't read the track, it
+  uses **Bloom**. The car select fades to its own bloom while it changes cars, so a low value should darken that
+  moment. Not tested in the game yet.
 - **Highlight Boost** (off by default) is not in the original game: it lifts near-white areas into
   HDR range.
 
 - `CompareRows=1` in `[renodx-preset1]` (not in the menu) draws every other row as the original game, so
-  one screenshot holds both pictures of the same frame.
+  one screenshot holds both pictures of the same frame. Both rows get the same bloom texture. With DLSS upscaling
+  that is the original's, because the game makes its bloom before the recomp runs DLSS. With DLAA, DLSS comes first,
+  so the mod's HDR input could change the bloom in both rows.
 
 ## Build and verify
 

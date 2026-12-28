@@ -5,6 +5,8 @@
 
 #define ImTextureID ImU64
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -90,6 +92,13 @@ bool OnCreatePipeline(
 
 ShaderInjectData shader_injection;
 
+// Bloom of everything but the menus' 3D scene, and of that scene (the car select's showroom). OnPresentSelectBloom
+// picks the one the composites get.
+float bloom_strength = 1.f;
+float menu_bloom_strength = 1.f;
+// Where the recomp loaded the game's executable, 0 until it is found.
+uintptr_t game_image = 0;
+
 // The recomp's present chain only becomes HDR capable with its own HDR output on (launcher
 // hdr=1, DC_HDR=1): the swapchain is then HDR10 and its inverse-tonemap pass is replaced here.
 // With HDR off the add-on stays inert and the game looks vanilla.
@@ -113,6 +122,7 @@ void ApplyRecommendedLook() {
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
       {"FxBloom", 50.f},
+      {"FxMenuBloom", 50.f},
       {"FxHighlightBoost", 0.f},
       {"ColorGradeTemperature", 50.f},
       {"ColorGradeTint", 50.f},
@@ -177,9 +187,21 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         {"ColorGradeHighlightSaturation", &shader_injection.tone_map_highlight_saturation},
         {"ColorGradeBlowout", &shader_injection.tone_map_blowout},
         {"ColorGradeFlare", &shader_injection.tone_map_flare},
-        {"FxBloom", &shader_injection.custom_bloom},
+        {"FxBloom", &bloom_strength},
     }),
     {
+        new renodx::utils::settings::Setting{
+            .key = "FxMenuBloom",
+            .binding = &menu_bloom_strength,
+            .default_value = 50.f,
+            .label = "Menu Bloom",
+            .section = "Effects",
+            .tooltip = "Bloom of the 3D scene behind the menus, such as the car select, in place of Bloom. Lower removes the "
+                       "haze around bright cars. Races are not affected. 50 = the original game.",
+            .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type > 0.f && game_image != 0; },
+            .parse = [](float value) { return value * 0.02f; },
+        },
         new renodx::utils::settings::Setting{
             .key = "ColorGradeTemperature",
             .binding = &shader_injection.custom_white_balance_temperature,
@@ -255,6 +277,7 @@ void OnPresetOff() {
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
       {"FxBloom", 50.f},
+      {"FxMenuBloom", 50.f},
       {"FxHighlightBoost", 0.f},
       {"ColorGradeTemperature", 50.f},
       {"ColorGradeTint", 50.f},
@@ -435,6 +458,93 @@ renodx::utils::minhook::Function dlss_frame_gen_evaluate_hook = {
     &original_dlss_frame_gen_evaluate,
 };
 bool dlss_hook_installed = false;
+
+// The menus and the races share composites, so the shader can't tell them apart. The loaded track can: behind the
+// menus it is a "<country>_landscape_gui". The recomp's Discord status reads it the same way (runtime_discord.c, game
+// version 1.28). Anything unreadable counts as a race, so a failure leaves Menu Bloom without effect.
+void OnPresentSelectBloom(
+    reshade::api::command_queue* queue,
+    reshade::api::swapchain* swapchain,
+    const reshade::api::rect* source_rect,
+    const reshade::api::rect* dest_rect,
+    uint32_t dirty_rect_count,
+    const reshade::api::rect* dirty_rects) {
+  static bool is_menu_scene = false;
+  static std::chrono::steady_clock::time_point last_check;
+  const auto now = std::chrono::steady_clock::now();
+  if (now - last_check >= std::chrono::milliseconds(100)) {
+    last_check = now;
+
+    // Fails instead of faulting on memory the game has freed.
+    const auto read = [](uintptr_t address, void* value, size_t size) {
+      SIZE_T read_size = 0;
+      const BOOL succeeded =
+          ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), value, size, &read_size);
+      return succeeded != FALSE && read_size == size;
+    };
+
+    static bool searched_image = false;
+    if (!searched_image) {
+      searched_image = true;
+      // The recomp keeps the executable below 64 GiB (runtime_low_map). It is recognised by the start of the camera
+      // setup function, which the recomp only patches in VR.
+      constexpr uintptr_t LOW_MEMORY_START = 0x0800000000;
+      constexpr uintptr_t LOW_MEMORY_END = 0x1000000000;
+      constexpr uintptr_t SIGNATURE_OFFSET = 0x72D9E0;
+      constexpr std::array<uint8_t, 13> SIGNATURE = {
+          0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x49, 0x89, 0xD6};
+      MEMORY_BASIC_INFORMATION region = {};
+      for (uintptr_t address = LOW_MEMORY_START; address < LOW_MEMORY_END; address += region.RegionSize) {
+        if (VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) == 0) break;
+        address = reinterpret_cast<uintptr_t>(region.BaseAddress);
+        if (region.State != MEM_COMMIT || region.AllocationBase != region.BaseAddress) continue;
+        std::array<uint8_t, SIGNATURE.size()> code = {};
+        if (read(address + SIGNATURE_OFFSET, code.data(), code.size()) && code == SIGNATURE) {
+          game_image = address;
+          break;
+        }
+      }
+      if (game_image == 0) {
+        reshade::log::message(
+            reshade::log::level::warning, "driveclub: game version not recognised, Menu Bloom has no effect.");
+      }
+    }
+
+    uintptr_t game = 0;
+    uintptr_t world = 0;
+    uintptr_t race_settings = 0;
+    std::array<uint64_t, 2> track_length_and_capacity = {};
+    std::string track_name;
+    if (game_image != 0
+        && read(game_image + 0x1911100, &game, sizeof(game))
+        && read(game + 0x968, &world, sizeof(world))
+        && read(world + 0xF8, &race_settings, sizeof(race_settings))
+        && read(race_settings + 0x108, track_length_and_capacity.data(), sizeof(track_length_and_capacity))) {
+      // The track's name is a std::string of the game: up to 15 characters in place, longer text behind a pointer.
+      const auto [length, capacity] = track_length_and_capacity;
+      uintptr_t text_address = race_settings + 0xF8;
+      const bool has_text = length < 64 && capacity >= length
+                            && (capacity <= 15 || read(text_address, &text_address, sizeof(text_address)));
+      if (has_text) {
+        track_name.resize(length);
+        if (!read(text_address, track_name.data(), length)) {
+          track_name.clear();
+        }
+      }
+    }
+    is_menu_scene = track_name.find("landscape") != std::string::npos;
+
+    static std::string logged_track_name;
+    if (track_name != logged_track_name) {
+      logged_track_name = track_name;
+      reshade::log::message(
+          reshade::log::level::info,
+          ("driveclub: track \"" + track_name + "\", " + (is_menu_scene ? "Menu Bloom" : "Bloom")).c_str());
+    }
+  }
+  // Every frame, so a slider moved in the overlay shows at once.
+  shader_injection.custom_bloom = (is_menu_scene ? menu_bloom_strength : bloom_strength);
+}
 
 #ifndef NDEBUG
 // Debug builds only: <exe dir>\renodx-dev\driveclub-override.ini (Key=value lines) is applied to
@@ -633,6 +743,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             replacement_hash, renodx::mods::shader::CreateCustomShader(replacement_hash, shader.code));
       }
       reshade::register_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
+      shader_injection.custom_bloom = bloom_strength;
+      reshade::register_event<reshade::addon_event::present>(OnPresentSelectBloom);
 #ifndef NDEBUG
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
       reshade::register_event<reshade::addon_event::reshade_present>(OnReShadePresentCapture);
@@ -641,6 +753,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     }
     case DLL_PROCESS_DETACH:
       if (hdr_output_enabled) {
+        reshade::unregister_event<reshade::addon_event::present>(OnPresentSelectBloom);
         reshade::unregister_event<reshade::addon_event::create_pipeline>(OnCreatePipeline);
         reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
 #ifndef NDEBUG
