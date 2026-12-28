@@ -32,10 +32,10 @@ brightness. Built against **K2XPC 1.1.0** (dodoflump/K2XPC).
 ## Recommended look
 Defaults are the recommended look (Recommended button restores them). "Highlights Above White" scales how much
 of the game's over-white brightness reaches the picture (0 = PS3 SDR highlights).
-"Aim Depth of Field" (Effects, live) shrinks the near blur, i.e. the weapon when aiming down sights: 100 = the
-game's own, 0 = sharp. Distant and cut-scene depth of field stay as authored. It works where K2XPC runs its post
-effects on images (POST EFFECTS RESOLUTION above ORIGINAL); the post compute module gets it as one more push
-constant after K2XPC's 48 bytes.
+"Depth of Field" (Effects, live) shrinks the game's depth of field blur discs (the weapon when aiming, distant and
+cut-scene blur alike; one depth ramp per frame, whose near/far direction couldn't be proven): 100 = the game's own,
+50 = a quarter of the disc size, 0 = sharp. It works where K2XPC runs its post effects on images (POST EFFECTS
+RESOLUTION above ORIGINAL); the post compute module gets it as one more push constant after K2XPC's 48 bytes.
 
 ## Known issues
 - When K2XPC runs its post effects the other way (POST RESOLUTION ORIGINAL, or an unrecognised effect graph) the

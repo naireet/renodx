@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -41,7 +42,7 @@ ShaderInjectData shader_injection;
 // colour space live, so the choice applies at the next game start.
 float output_mode_hdr = 1.f;
 
-// Aim Depth of Field (0 to 1): how strong K2XPC's near blur is (the weapon when aiming). Read by the post compute module, not the
+// Depth of Field (0 to 1): how strong K2XPC's depth of field is (the weapon when aiming, distant and cut-scene blur). Read by the post compute module, not the
 // tone mapping, so it rides on that module's own push constants (OnCreatePostLayout, OnPushPostConstants).
 float aim_depth_of_field = 1.f;
 
@@ -112,9 +113,9 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .key = "FxAimDepthOfField",
             .binding = &aim_depth_of_field,
             .default_value = 100.f,
-            .label = "Aim Depth of Field",
+            .label = "Depth of Field",
             .section = "Effects",
-            .tooltip = "Strength of the near blur (the weapon when aiming down sights): smaller blur discs, not a blend. 100 = the game's own. Distant and cut-scene depth of field stay as they are. Needs DEPTH OF FIELD on and POST EFFECTS RESOLUTION above ORIGINAL.",
+            .tooltip = "Strength of the game's depth of field, the blur on the weapon when aiming as well as distant and cut-scene blur: smaller blur discs, not a blend. 100 = the game's own, 0 = sharp. Needs DEPTH OF FIELD on and POST EFFECTS RESOLUTION above ORIGINAL.",
             .max = 100.f,
             .parse = [](float value) { return value * 0.01f; },
         },
@@ -244,7 +245,7 @@ bool OnCreatePostImageView(
   return true;
 }
 
-// The post compute module's layout (one 48-byte compute push range at 0, gpu/post_hd.cpp) grows by one value, Aim Depth of Field,
+// The post compute module's layout (one 48-byte compute push range at 0, gpu/post_hd.cpp) grows by one value, Depth of Field,
 // and each push K2XPC makes to it is followed by that value. Other K2XPC compute layouts with the same range only grow too. This runs
 // before RenoDX's own layout change (registered first), which then puts its range after ours.
 std::mutex post_layouts_mutex;
@@ -284,7 +285,7 @@ void OnInitPostLayout(
     std::scoped_lock lock(post_layouts_mutex);
     post_layouts.insert(layout.handle);
   }
-  reshade::log::message(reshade::log::level::info, "killzone2: post effects layout found, Aim Depth of Field is live.");
+  reshade::log::message(reshade::log::level::info, "killzone2: post effects layout found, Depth of Field strength is live.");
 }
 
 void OnDestroyPostLayout(reshade::api::device* device, reshade::api::pipeline_layout layout) {
@@ -306,6 +307,36 @@ void OnPushPostConstants(
     if (!post_layouts.contains(layout.handle)) return;
   }
   cmd_list->push_constants(reshade::api::shader_stage::compute, layout, layout_param, 12, 1, &aim_depth_of_field);
+}
+
+// The same value again whenever a post compute pipeline is bound, so it doesn't depend on the push event alone.
+std::unordered_map<uint64_t, uint64_t> post_pipelines;  // pipeline -> layout
+
+void OnInitPostPipeline(
+    reshade::api::device* device,
+    reshade::api::pipeline_layout layout,
+    uint32_t subobject_count,
+    const reshade::api::pipeline_subobject* subobjects,
+    reshade::api::pipeline pipeline) {
+  std::scoped_lock lock(post_layouts_mutex);
+  if (post_layouts.contains(layout.handle)) post_pipelines[pipeline.handle] = layout.handle;
+}
+
+void OnDestroyPostPipeline(reshade::api::device* device, reshade::api::pipeline pipeline) {
+  std::scoped_lock lock(post_layouts_mutex);
+  post_pipelines.erase(pipeline.handle);
+}
+
+void OnBindPostPipeline(reshade::api::command_list* cmd_list, reshade::api::pipeline_stage stages, reshade::api::pipeline pipeline) {
+  if (!renodx::utils::bitwise::HasAnyFlag(stages, reshade::api::pipeline_stage::compute_shader)) return;
+  uint64_t layout = 0;
+  {
+    std::scoped_lock lock(post_layouts_mutex);
+    const auto found = post_pipelines.find(pipeline.handle);
+    if (found == post_pipelines.end()) return;
+    layout = found->second;
+  }
+  cmd_list->push_constants(reshade::api::shader_stage::compute, reshade::api::pipeline_layout{layout}, 0, 12, 1, &aim_depth_of_field);
 }
 
 #ifndef NDEBUG
@@ -422,6 +453,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPostLayout);
       reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPostLayout);
       reshade::register_event<reshade::addon_event::push_constants>(OnPushPostConstants);
+      reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPostPipeline);
+      reshade::register_event<reshade::addon_event::destroy_pipeline>(OnDestroyPostPipeline);
+      reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPostPipeline);
 
       // Vulkan: engine pipelines carry a 64-byte fragment push constant range; append after it.
       renodx::mods::shader::allow_multiple_push_constants = true;
@@ -445,6 +479,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPostLayout);
         reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPostLayout);
         reshade::unregister_event<reshade::addon_event::push_constants>(OnPushPostConstants);
+        reshade::unregister_event<reshade::addon_event::init_pipeline>(OnInitPostPipeline);
+        reshade::unregister_event<reshade::addon_event::destroy_pipeline>(OnDestroyPostPipeline);
+        reshade::unregister_event<reshade::addon_event::bind_pipeline>(OnBindPostPipeline);
         renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
         renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
       }
