@@ -81,6 +81,8 @@ std::atomic_uint32_t sdr_frame_count = 0;
 // Frame generation, which the recomp does (frame-generation.ini). It gets the finished HDR10 picture: this add-on's
 // HDR output pass runs before it, once for the frame and once for the frame without its HUD.
 std::atomic_uint32_t hdr_output_count = 0;
+// Counted here, below Streamline, and so independent of what it reports.
+std::atomic_uint32_t presents_per_second = 0;
 float show_frame_generation = 1.f;
 
 enum class FrameGeneration : uint8_t {
@@ -105,7 +107,7 @@ void OnFrameGenerationStatus(reshade::api::effect_runtime* runtime) {
   if (show_frame_generation == 0.f) return;
   std::array<char, 256> text = {};
   if (GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE) {
-    ImGui::TextUnformatted(text.data());
+    ImGui::Text("%s   counted %u", text.data(), presents_per_second.load());
   }
 }
 
@@ -120,15 +122,18 @@ void OnFrameGenerationPresent(reshade::api::effect_runtime* runtime) {
     gaps.push_back(std::chrono::duration<float, std::milli>(now - last_present).count());
   }
   last_present = now;
-  if (now - last_log < std::chrono::seconds(1) || gaps.empty()) return;
+  const auto elapsed = now - last_log;
+  if (elapsed < std::chrono::seconds(1) || gaps.empty()) return;
   last_log = now;
+  presents_per_second = static_cast<uint32_t>(
+      (static_cast<float>(gaps.size()) / std::chrono::duration<float>(elapsed).count()) + 0.5f);
 
   std::ranges::sort(gaps);
   std::array<char, 256> text = {};
   GetFrameGeneration(text);
   reshade::log::message(
       reshade::log::level::info,
-      std::format("fh1ri: shown {}, gap median {:.1f} 95% {:.1f} longest {:.1f} ms, HDR output passes {} | {}",
+      std::format("fh1ri: shown {}, gap median {:.1f} 95% {:.1f} longest {:.1f} ms, HDR output passes with and without HUD {} | {}",
                   gaps.size(), gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100], gaps.back(),
                   hdr_output_count.exchange(0), text.data())
           .c_str());
