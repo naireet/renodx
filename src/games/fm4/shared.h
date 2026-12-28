@@ -4,7 +4,8 @@
 // Shader injection rides on Vulkan push constants. The recomp's guest pipelines have none, so the
 // composites' injection starts at 0 (composite_tail.frag.vk.glsl mirrors the offsets it reads). The
 // presenter's HDR output pass already uses bytes 0-63 (vertex rectangle and HdrOutputConstants), so its
-// replacement defines PUSH_CONSTANTS_OFFSET 64.
+// replacement defines PUSH_CONSTANTS_OFFSET 64. Together that is 128 bytes, all that every Vulkan driver
+// is guaranteed to take: reuse a field rather than add one.
 #ifndef PUSH_CONSTANTS_OFFSET
 #define PUSH_CONSTANTS_OFFSET 0
 #endif
@@ -27,7 +28,7 @@ struct ShaderInjectData {
 
   float highlight_range;
   float hdr_output;
-  float injection_valid;
+  float tone_map_warmth;
   float road_reflection;  // Read by the edited road surface shaders (utils/xenos_spirv.hpp).
 };
 

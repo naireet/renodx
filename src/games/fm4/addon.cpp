@@ -41,6 +41,7 @@
 namespace {
 
 ShaderInjectData shader_injection;
+static_assert(sizeof(ShaderInjectData) == 64, "The presenter's pass has no push constant space left (shared.h).");
 
 // The recomp presents HDR itself (present_hdr = true): an scRGB swapchain fed by its HDR output
 // pass, which is replaced here. With an SDR swapchain the composites stay vanilla.
@@ -143,6 +144,7 @@ void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
       {"HighlightRange", 100.f},
+      {"Warmth", 0.f},
       {"RoadReflection", 50.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
@@ -160,6 +162,7 @@ void ApplyBrighterLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
       {"HighlightRange", 100.f},
+      {"Warmth", 0.f},
       {"RoadReflection", 50.f},
       {"ColorGradeExposure", 1.25f},
       {"ColorGradeHighlights", 50.f},
@@ -240,6 +243,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .parse = [](float value) { return value * 0.01f; },
         },
         new renodx::utils::settings::Setting{
+            .key = "Warmth",
+            .binding = &shader_injection.tone_map_warmth,
+            .default_value = 0.f,
+            .label = "Warmth",
+            .section = "Color Grading",
+            .tooltip = "Warms the scene's white without changing its brightness. The HUD and menus stay as they are. 0 is the game's own.",
+            .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+            .parse = [](float value) { return value * 0.01f; },
+        },
+        new renodx::utils::settings::Setting{
             .key = "RoadReflection",
             .binding = &road_reflection_setting,
             .default_value = 50.f,
@@ -261,6 +274,7 @@ void OnPresetOff() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 0.f},
       {"HighlightRange", 100.f},
+      {"Warmth", 0.f},
       {"RoadReflection", 100.f},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlights", 50.f},
@@ -430,9 +444,6 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(h_module)) return FALSE;
-
-      // Lets the presenter pass tell real injected values from an empty push constant range.
-      shader_injection.injection_valid = 1.f;
 
       // Vulkan: the presenter's HDR output layout already has push constants; append after them.
       renodx::mods::shader::allow_multiple_push_constants = true;

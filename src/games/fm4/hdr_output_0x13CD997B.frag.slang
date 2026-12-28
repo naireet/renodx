@@ -27,6 +27,9 @@ static const uint kRotation270 = 2u;
 // The game's gamma 2.0 code as an SDR display shows it (2.2): display = linear^1.1.
 static const float kDisplayGammaRatio = 1.1f;
 
+// Channel gains of the Warmth slider's far end, before they are scaled to keep white's luminance.
+static const float3 kWarmWhite = float3(1.0816f, 1.f, 0.876f);
+
 [[vk::binding(0, 0)]]
 Texture2D<float4> stand_in;
 
@@ -41,13 +44,20 @@ float4 main(float4 frag_coord: SV_Position) : SV_Target {
   }
   float4 color = stand_in.Load(int3(pixel, 0));
 
-  // Without injected settings (should the pass get none) fall back to the recomp's paper white.
-  bool injected = shader_injection.injection_valid == 1.f;
+  // Without injected settings (should the pass get none) fall back to the recomp's paper white. The
+  // setting's minimum is 48 nits.
+  bool injected = shader_injection.diffuse_white_nits > 0.f;
   float ui_nits = injected ? shader_injection.graphics_white_nits : push_data.paper_white_scale * 80.f;
   float game_nits = injected ? shader_injection.diffuse_white_nits : ui_nits;
 
   float3 scene = pow(DecodeFm4Scene(color.rgb), kDisplayGammaRatio);
   if (injected && shader_injection.tone_map_type != 0.f) {
+    if (shader_injection.tone_map_warmth != 0.f) {
+      // White moves from D65 to about 6100 K at 0.5 and 5750 K at 1, at the same luminance.
+      float3 white = pow(kWarmWhite, shader_injection.tone_map_warmth);
+      scene *= white / renodx::color::y::from::BT709(white);
+    }
+
     renodx::color::grade::Config config = renodx::color::grade::config::Create();
     config.exposure = shader_injection.tone_map_exposure;
     config.highlights = shader_injection.tone_map_highlights;

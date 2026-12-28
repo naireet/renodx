@@ -51,7 +51,9 @@ The design is shared with `fh1ri` (Forza Horizon ReImagined). With an SDR swapch
 
 The default (**Recommended** button) is neutral: up to about 80 % of SDR white the picture is the game's
 own grade, with no added saturation and no raised blacks; only the highlights change. Contrast and Flare
-(deeper shadows) are there to taste. **Brighter** is the default of this add-on's first version:
+(deeper shadows) are there to taste. **Warmth** (default 0) moves the scene's white from D65 to about
+6100 K at 50 and 5750 K at 100, at the same luminance; pixels the HUD covers, also translucently, keep
+their colour. **Brighter** is the default of this add-on's first version:
 Exposure 1.25, Shadows 55, Saturation 58, Highlight Saturation 52. Tone Mapper **Vanilla** is the
 SDR reference.
 
