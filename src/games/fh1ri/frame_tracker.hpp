@@ -35,6 +35,8 @@ struct FrameTracker {
   bool snapshot_taken = false;
   bool snapshot_has_ui_image = false;
   bool mask_expected = false;
+  // Something of the frame was drawn. Between frames, Streamline makes copies like the snapshot.
+  bool frame_started = false;
 
   uint32_t masked_frames = 0;
   uint32_t missed_masks = 0;
@@ -53,6 +55,7 @@ struct FrameTracker {
       ++composites_since_swap;
     }
     composite_encoded = hdr_swapchain && encoding;
+    frame_started = true;
     // Left over if the previous frame wasn't presented.
     ui_image_drawn = false;
     snapshot_taken = false;
@@ -62,11 +65,13 @@ struct FrameTracker {
 
   void OnUiImage() {
     ui_image_drawn = true;
+    frame_started = true;
   }
 
   // The recomp copies the frame for its HUD mask before the first HUD draw, except when that draw is a full-screen
   // movie image: then the copy follows it, and the image covers the scene.
   void OnSnapshot() {
+    if (!frame_started) return;
     snapshot_taken = true;
     snapshot_has_ui_image = ui_image_drawn;
   }
@@ -77,6 +82,7 @@ struct FrameTracker {
       StopEncoding();
     }
     composites_since_swap = 0;
+    frame_started = false;
     // UI over a scene without a snapshot can't be told from it.
     const bool covered = snapshot_has_ui_image || (ui_image_drawn && !snapshot_taken);
     scene_presented = composite_encoded && !covered && !movie_playing;

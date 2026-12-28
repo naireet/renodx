@@ -52,6 +52,8 @@ fh1ri::FrameTracker frame_tracker;
 
 // The recomp's host passes, shared with FM4's (ShiftGlue) build of the same presenter.
 constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
+// The same pass on the frame before its HUD, for frame generation.
+constexpr uint32_t HUDLESS_SWAP_GAMMA_HASH = 0xB3AF0CAAu;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x4EFBC028u;
 constexpr uint32_t SWAP_GAMMA_FXAA_HASH = 0xE5734D57u;
@@ -75,6 +77,77 @@ std::atomic_uint32_t composite_count = 0;
 std::atomic_uint32_t movie_decode_count = 0;
 std::atomic_uint32_t encoded_frame_count = 0;
 std::atomic_uint32_t sdr_frame_count = 0;
+
+// Frame generation, which the recomp does (frame-generation.ini). It gets the finished HDR10 picture: this add-on's
+// HDR output pass runs before it, once for the frame and once for the frame without its HUD.
+std::atomic_uint32_t hdr_output_count = 0;
+float show_frame_generation = 1.f;
+
+enum class FrameGeneration : uint8_t {
+  NOT_IN_USE = 0,
+  PAUSED = 1,
+  GENERATING = 2,
+};
+
+FrameGeneration GetFrameGeneration(std::span<char> text) {
+  static const auto get_status = reinterpret_cast<int (*)(char*, uint32_t)>(
+      GetProcAddress(GetModuleHandleW(L"rexruntime.dll"), "rexui_FrameGenerationStatus"));
+  if (get_status == nullptr) return FrameGeneration::NOT_IN_USE;
+  return static_cast<FrameGeneration>(get_status(text.data(), static_cast<uint32_t>(text.size())));
+}
+
+bool IsFrameGenerationInUse() {
+  std::array<char, 256> text = {};
+  return GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE;
+}
+
+void OnFrameGenerationStatus(reshade::api::effect_runtime* runtime) {
+  if (show_frame_generation == 0.f) return;
+  std::array<char, 256> text = {};
+  if (GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE) {
+    ImGui::TextUnformatted(text.data());
+  }
+}
+
+// Every shown frame, generated ones included.
+void OnFrameGenerationPresent(reshade::api::effect_runtime* runtime) {
+  using Clock = std::chrono::steady_clock;
+  static Clock::time_point last_present;
+  static Clock::time_point last_log;
+  static std::vector<float> gaps;
+  const auto now = Clock::now();
+  if (last_present != Clock::time_point{}) {
+    gaps.push_back(std::chrono::duration<float, std::milli>(now - last_present).count());
+  }
+  last_present = now;
+  if (now - last_log < std::chrono::seconds(1) || gaps.empty()) return;
+  last_log = now;
+
+  std::ranges::sort(gaps);
+  std::array<char, 256> text = {};
+  GetFrameGeneration(text);
+  reshade::log::message(
+      reshade::log::level::info,
+      std::format("fh1ri: shown {}, gap median {:.1f} 95% {:.1f} longest {:.1f} ms, HDR output passes {} | {}",
+                  gaps.size(), gaps[gaps.size() / 2], gaps[gaps.size() * 95 / 100], gaps.back(),
+                  hdr_output_count.exchange(0), text.data())
+          .c_str());
+  gaps.clear();
+
+  // An effect would run after frame generation, on real and generated frames apart.
+  if (!runtime->get_effects_state()) return;
+  bool has_active_technique = false;
+  runtime->enumerate_techniques(
+      nullptr,
+      [&has_active_technique](reshade::api::effect_runtime* effect_runtime, reshade::api::effect_technique technique) {
+        has_active_technique = has_active_technique || effect_runtime->get_technique_state(technique);
+      });
+  if (has_active_technique) {
+    runtime->set_effects_state(false);
+    reshade::log::message(reshade::log::level::warning,
+                          "fh1ri: ReShade effects switched off, they can't run with frame generation.");
+  }
+}
 
 // Test aid, see OnPresentDevOverride: the game's pixel shaders between the last composite and the snapshot (or the
 // swap), and a log line whenever the way frames are made up changes.
@@ -128,6 +201,7 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
   for (auto& [hash, shader] : shaders) {
     switch (hash) {
       case HDR_OUTPUT_HASH:
+        shader.on_drawn = [](reshade::api::command_list*) { ++hdr_output_count; };
         break;
       case SWAP_GAMMA_HASH:
         shader.on_replace = [](reshade::api::command_list*) {
@@ -147,7 +221,8 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
           frame_tracker.OnHudMask();
           return hdr_swapchain;
         };
-        break;      default:
+        break;
+      default:
         break;
     }
   }
@@ -162,7 +237,16 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         trace_draws = trace_frames;
         return true;
       },
-  };  // Watched only.
+  };
+
+  // Follows the frame's own swap gamma and HUD mask, and shows the same scene.
+  shaders[HUDLESS_SWAP_GAMMA_HASH] = shaders[SWAP_GAMMA_HASH];
+  shaders[HUDLESS_SWAP_GAMMA_HASH].crc32 = HUDLESS_SWAP_GAMMA_HASH;
+  shaders[HUDLESS_SWAP_GAMMA_HASH].on_replace = [](reshade::api::command_list*) {
+    return frame_tracker.scene_presented;
+  };
+
+  // Watched only.
   shaders[MOVIE_DECODE_HASH] = {
       .crc32 = MOVIE_DECODE_HASH,
       .on_replace = [](reshade::api::command_list*) { return false; },
@@ -259,6 +343,29 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .parse = [](float value) { return value * 0.01f; },
         },
         new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Switch on/off (F10)",
+            .section = "Frame Generation",
+            .tooltip = "DLSS Frame Generation for this session. It starts as set in frame-generation.ini.",
+            .on_change = []() {
+              const auto toggle = reinterpret_cast<void (*)()>(
+                  GetProcAddress(GetModuleHandleW(L"rexruntime.dll"), "rexui_FrameGenerationToggle"));
+              if (toggle != nullptr) {
+                toggle();
+              }
+            },
+            .is_visible = &IsFrameGenerationInUse,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "FrameGenerationStatus",
+            .binding = &show_frame_generation,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 1.f,
+            .label = "Show status on screen",
+            .section = "Frame Generation",
+            .is_visible = &IsFrameGenerationInUse,
+        },
+        new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = std::string("Build: ") + renodx::utils::date::ISO_DATE_TIME,
             .section = "About",
@@ -289,6 +396,13 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
                         (std::string("fh1ri: swapchain color space ") + std::to_string(static_cast<uint32_t>(color_space))
                          + (hdr_swapchain ? ", HDR output" : ", SDR output"))
                             .c_str());
+
+  static bool frame_generation_registered = false;
+  if (!frame_generation_registered && IsFrameGenerationInUse()) {
+    frame_generation_registered = true;
+    reshade::register_overlay("OSD", OnFrameGenerationStatus);
+    reshade::register_event<reshade::addon_event::reshade_present>(OnFrameGenerationPresent);
+  }
 }
 
 // The recomp's copy of the front buffer before the HUD, the only 10-bit image it just copies to and samples.
@@ -457,6 +571,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       renodx::mods::shader::minimum_constant_buffer_stages = reshade::api::shader_stage::pixel;
       break;
     case DLL_PROCESS_DETACH:
+      reshade::unregister_overlay("OSD", OnFrameGenerationStatus);
+      reshade::unregister_event<reshade::addon_event::reshade_present>(OnFrameGenerationPresent);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       if (original_create_shader_module != nullptr) {
         renodx::utils::detour::Uninstall(std::array{
