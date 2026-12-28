@@ -69,17 +69,20 @@ void main() {
     imageStore(narrow, p, s.a > 0.001 ? vec4(s.rgb / s.a, 1.0) : vec4(0));
   } else if (OP == FINAL) { // A: the picture, B: velocity, C: how far out of focus, D: large discs, E: bloom and reflections. flags 1: motion blur, 2: depth of field, 4: E
     vec4 o = vec4(0); // what is laid over the picture: colour times alpha, alpha
+    // RenoDX: ob, the overbright of what motion blur and depth of field lay over, times its share of the pixel. Their colour is the
+    // samples' mean weighted by weight(a); times the mean weight that is the samples' true mean, so the blurred share keeps its overbright.
+    float ob = 0.0;
     if ((flags & 1) != 0) { // samples along the velocity, as many as it covers pixels
       vec3 v = floor(textureLod(B, uv, 0.0).arg * 255.0 + 0.02);
       if (v.x > 0.0) { vec2 reach = (v.yz - 128.0) * vec2(a, b); int m = clamp(int(ceil(length(reach) * 2.0)) + 1, 1, n); vec4 s = vec4(0);
         for (int k = 0; k < m; k++) { vec4 t = texel(A, ivec2(floor(vec2(p) + reach * (m > 1 ? float(2 * k + 1 - m) / float(m - 1) : 0.0) + 0.5))); s += vec4(t.rgb, 1.0) * weight(t.a); }
-        o = floor(vec4(min(s.rgb / s.a * 255.0 + 0.002, vec3(255)) * (v.x + 1.0) / 256.0, v.x)); } }
+        o = floor(vec4(min(s.rgb / s.a * 255.0 + 0.002, vec3(255)) * (v.x + 1.0) / 256.0, v.x)); ob = (s.a / float(m) - 1.0) * (v.x / 255.0); } }
     if ((flags & 2) != 0) { // up to 37 samples in a disc whose size is how far out of focus the pixel is
       float fz = floor(textureLod(C, uv, 0.0).a * 255.0 + 0.02); if (fz > 0.0) {
-        float reach = fz * c, t = min(fz * (1.00392163 / 16.0), 1.0); vec4 s = vec4(0);
+        float reach = fz * c, t = min(fz * (1.00392163 / 16.0), 1.0), mean = 1.0; vec4 s = vec4(0); // mean: the samples' mean weight (the large discs, D, are 8-bit: none)
         if (reach >= 2.0) { s = textureLod(D, uv, 0.0); if (s.a > 0.01) s.rgb /= s.a; else s.a = 0.0; }
-        if (s.a == 0.0) { for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { if (x * x + y * y > 10) continue; ivec2 q = ivec2(floor(vec2(p) + vec2(x, y) * vec2(rx, ry) * reach + 0.5)); vec4 k = texel(A, q); s += vec4(k.rgb, 1.0) * weight(k.a) * textureLod(C, (vec2(q) + 0.5) / size, 0.0).a; } s.rgb /= max(s.a, 1e-4); }
-        o = floor(min(o * (1.0 - t) + vec4(min(s.rgb, vec3(1.0)) * 255.0, 255.0) * t + 0.002, vec4(255))); } }
+        if (s.a == 0.0) { float fsum = 0.0; for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { if (x * x + y * y > 10) continue; ivec2 q = ivec2(floor(vec2(p) + vec2(x, y) * vec2(rx, ry) * reach + 0.5)); vec4 k = texel(A, q); float f = textureLod(C, (vec2(q) + 0.5) / size, 0.0).a; s += vec4(k.rgb, 1.0) * weight(k.a) * f; fsum += f; } s.rgb /= max(s.a, 1e-4); mean = fsum > 1e-4 ? s.a / fsum : 1.0; }
+        o = floor(min(o * (1.0 - t) + vec4(min(s.rgb, vec3(1.0)) * 255.0, 255.0) * t + 0.002, vec4(255))); ob = ob * (1.0 - t) + (mean - 1.0) * t; } }
     float cover = o.a / 255.0; vec3 glow = vec3(0); // RenoDX: what motion blur and depth of field cover, and the glow above white
     if ((flags & 4) != 0) {
       // RenoDX: E can hold the glow above white (put_over). The console's bilinear read sees it clipped, so filter by hand: clipped for the blend, the rest for the overbright.
@@ -90,11 +93,12 @@ void main() {
       vec4 g = floor(e * 255.0 + 0.02); o = min(floor(o * (256.0 - g.a) / 256.0) + g, vec4(255)); }
     // RenoDX: the picture A is the front buffer the engine's compose blends this over (dst * (1 - o.a)). That blend happens here so the
     // replaced compose (0x9D4CF431) writes the whole frame. Alpha carries how much brighter than this vanilla rgb the pixel is: the picture's
-    // own overbright (1 + a * 15.9375) where motion blur and depth of field don't cover it, and the glow above white. The bloom doesn't hide
-    // the overbright under it: the console's blend puts its clipped glow there instead, which left the sun a flat disc at white.
+    // own overbright (1 + a * 15.9375) where motion blur and depth of field don't cover it, theirs (ob) where they do, and the glow above
+    // white. The bloom doesn't hide the overbright under it: the console's blend puts its clipped glow there instead, which left the sun a
+    // flat disc at white; and a blurred share at 1 left a hard grey patch over the sun while the camera turned.
     vec4 picture = texelFetch(A, p, 0); o /= 255.0;
     vec3 rgb = picture.rgb * (1.0 - o.a) + o.rgb;
-    float overbright = (weight(picture.a) - 1.0) * (1.0 - cover) + dot(glow, LUM) / max(dot(rgb, LUM), 1.0 / 255.0);
+    float overbright = (weight(picture.a) - 1.0) * (1.0 - cover) + ob + dot(glow, LUM) / max(dot(rgb, LUM), 1.0 / 255.0);
     imageStore(narrow, p, vec4(rgb, 1.0 + overbright));
   }
 }

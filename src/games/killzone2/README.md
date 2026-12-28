@@ -36,7 +36,8 @@ of the game's over-white brightness reaches the picture (0 = PS3 SDR highlights)
 ## Known issues
 - When K2XPC runs its post effects the other way (POST RESOLUTION ORIGINAL, or an unrecognised effect graph) the
   picture stays SDR.
-- Motion-blurred and out-of-focus areas keep the vanilla (SDR) brightness of their blur.
+- Large out-of-focus discs (strong depth of field) keep the vanilla (SDR) brightness: K2XPC makes them in 8 bits.
+  Motion blur and small discs carry the overbright of their samples.
 
 ## Recapturing hashes after a K2XPC update
 1. `KZ_SPV_DUMP=<dir>` writes every engine pipeline's SPIR-V as `<K2XPC hash>.frag.spv`. The RenoDX hash is the
