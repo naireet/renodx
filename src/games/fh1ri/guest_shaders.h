@@ -37,6 +37,9 @@ constexpr std::array<Composite, 13> COMPOSITES = {{
 // The YCbCr decode of the full-screen SDR movies.
 constexpr uint64_t MOVIE_DECODE = 0x7760C578EBA7CECDull;
 
+// A textured UI quad: the movie's frames, and other pictures.
+constexpr uint64_t UI_IMAGE = 0x9991949346CA11E1ull;
+
 }  // namespace fh1ri
 
 #endif  // SRC_GAMES_FH1RI_GUEST_SHADERS_H_

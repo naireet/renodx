@@ -35,6 +35,7 @@
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
 #include "../../utils/xenos_spirv.hpp"
+#include "./frame_tracker.hpp"
 #include "./guest_shaders.h"
 #include "./shared.h"
 
@@ -46,31 +47,22 @@ ShaderInjectData shader_injection;
 // pass, which is replaced here. With an SDR swapchain the composites stay vanilla.
 bool hdr_swapchain = false;
 
-// The guest frame being recorded has an HDR-encoded scene. DLSS drops the front buffer's alpha, so
-// the pixels can't carry a marker; the renderer records composite, swap gamma and HUD mask in this
-// order on one thread, so the flag moves along with them.
-std::atomic_bool composite_drawn = false;
-std::atomic_bool scene_encoded = false;
-
-// The composites encode only while the passes that undo it are known to run; otherwise the frame stays
-// the game's SDR picture. Some settings use another swap gamma shader (FXAA), and with some output
-// sizes the recomp takes its HUD-less snapshot but skips the HUD mask, as their sizes differ.
-constexpr uint32_t MAX_COMPOSITES_PER_FRAME = 8;
-constexpr uint32_t MAX_MISSED_HUD_MASKS = 3;
-std::atomic_uint32_t composites_since_swap_gamma = MAX_COMPOSITES_PER_FRAME;
-std::atomic_uint32_t missed_hud_masks = MAX_MISSED_HUD_MASKS;
-std::atomic_bool hud_snapshot_taken = false;
-std::atomic_bool hud_mask_expected = false;
+// Used on the thread that records the guest's frames only.
+fh1ri::FrameTracker frame_tracker;
 
 // The recomp's host passes, shared with FM4's (ShiftGlue) build of the same presenter.
 constexpr uint32_t SWAP_GAMMA_HASH = 0x0D4A3B76u;
 constexpr uint32_t HUD_MASK_HASH = 0xE604A6D1u;
 constexpr uint32_t HDR_OUTPUT_HASH = 0x4EFBC028u;
+constexpr uint32_t SWAP_GAMMA_FXAA_HASH = 0xE5734D57u;
+constexpr uint32_t SWAP_GAMMA_8BIT_HASH = 0xED2A9D4Eu;
+constexpr uint32_t SWAP_GAMMA_8BIT_FXAA_HASH = 0x22652818u;
 
 // The hashes the game's own shaders are given when they are created (OnCreateShaderModule): the recomp's
 // translation, and so its hash, depends on the render scale.
 constexpr uint32_t COMPOSITE_HASH = 0x46483143u;
 constexpr uint32_t MOVIE_DECODE_HASH = 0x4648314Du;
+constexpr uint32_t UI_IMAGE_HASH = 0x46483155u;
 std::atomic_uint32_t edited_composites = 0;
 
 // Full-screen SDR movies (main menu, cutscenes) are drawn over the composited scene. The guest's YCbCr
@@ -84,6 +76,53 @@ std::atomic_uint32_t movie_decode_count = 0;
 std::atomic_uint32_t encoded_frame_count = 0;
 std::atomic_uint32_t sdr_frame_count = 0;
 
+// Test aid, see OnPresentDevOverride: the game's pixel shaders between the last composite and the snapshot (or the
+// swap), and a log line whenever the way frames are made up changes.
+bool trace_frames = false;
+bool trace_draws = false;
+std::vector<uint32_t> traced_draws;
+std::atomic_uint32_t longest_run_without_swap = 0;
+std::atomic_uint32_t long_runs_without_swap = 0;
+
+void TraceFrame(bool movie_playing) {
+  if (!trace_frames) return;
+  longest_run_without_swap = (std::max)(longest_run_without_swap.load(), frame_tracker.composites_since_swap);
+  if (frame_tracker.composites_since_swap > 8) {
+    ++long_runs_without_swap;
+  }
+  static std::string last_frame;
+  static uint64_t frame_index = 0;
+  static uint32_t line_count = 0;
+  ++frame_index;
+  std::string frame = std::format(
+      "encoding {} composite {} ui image {} snapshot {} with image {} mask missed {} movie {} | after composite:",
+      frame_tracker.encoding, frame_tracker.composite_encoded, frame_tracker.ui_image_drawn, frame_tracker.snapshot_taken,
+      frame_tracker.snapshot_has_ui_image, frame_tracker.mask_expected, movie_playing);
+  for (const auto hash : traced_draws) {
+    frame += std::format(" {:08X}", hash);
+  }
+  traced_draws.clear();
+  trace_draws = false;
+  if (frame == last_frame || ++line_count > 2000) return;
+  last_frame = frame;
+  reshade::log::message(reshade::log::level::info, std::format("fh1ri: frame {}: {}", frame_index, frame).c_str());
+}
+
+void TraceDraw(reshade::api::command_list* cmd_list) {
+  if (!trace_draws || traced_draws.size() >= 12) return;
+  traced_draws.push_back(renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader));
+}
+
+bool OnTraceDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
+  TraceDraw(cmd_list);
+  return false;
+}
+
+bool OnTraceDrawIndexed(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
+  TraceDraw(cmd_list);
+  return false;
+}
+
 renodx::mods::shader::CustomShaders CreateCustomShaders() {
   renodx::mods::shader::CustomShaders shaders = {__ALL_CUSTOM_SHADERS};
   for (auto& [hash, shader] : shaders) {
@@ -92,28 +131,23 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         break;
       case SWAP_GAMMA_HASH:
         shader.on_replace = [](reshade::api::command_list*) {
-          composites_since_swap_gamma = 0;
-          if (hud_mask_expected.exchange(hud_snapshot_taken.exchange(false)) && missed_hud_masks < MAX_MISSED_HUD_MASKS) {
-            ++missed_hud_masks;
-          }
-          const bool movie = std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT;
-          scene_encoded = composite_drawn.exchange(false) && !movie;
-          if (scene_encoded) {
+          const bool movie_playing = std::chrono::steady_clock::now() - last_movie_decode.load() < MOVIE_TIMEOUT;
+          TraceFrame(movie_playing);
+          const bool scene_presented = frame_tracker.OnSwapGamma(movie_playing);
+          if (scene_presented) {
             ++encoded_frame_count;
           } else {
             ++sdr_frame_count;
           }
-          return scene_encoded.load();
+          return scene_presented;
         };
         break;
       case HUD_MASK_HASH:
         shader.on_replace = [](reshade::api::command_list*) {
-          hud_mask_expected = false;
-          missed_hud_masks = 0;
-          return hdr_swapchain && !scene_encoded;
+          frame_tracker.OnHudMask();
+          return hdr_swapchain;
         };
-        break;
-      default:
+        break;      default:
         break;
     }
   }
@@ -122,20 +156,13 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
   shaders[COMPOSITE_HASH] = {
       .crc32 = COMPOSITE_HASH,
       .on_draw = [](reshade::api::command_list*) {
-        const bool swap_gamma_known = composites_since_swap_gamma < MAX_COMPOSITES_PER_FRAME;
-        if (swap_gamma_known) {
-          ++composites_since_swap_gamma;
-        } else {
-          scene_encoded = false;
-        }
-        const bool encode = hdr_swapchain && swap_gamma_known && missed_hud_masks < MAX_MISSED_HUD_MASKS;
-        shader_injection.hdr_output = (encode ? 1.f : 0.f);
-        composite_drawn = encode;
+        shader_injection.hdr_output = (frame_tracker.OnComposite(hdr_swapchain) ? 1.f : 0.f);
         ++composite_count;
+        traced_draws.clear();
+        trace_draws = trace_frames;
         return true;
       },
-  };
-  // Watched only.
+  };  // Watched only.
   shaders[MOVIE_DECODE_HASH] = {
       .crc32 = MOVIE_DECODE_HASH,
       .on_replace = [](reshade::api::command_list*) { return false; },
@@ -144,6 +171,22 @@ renodx::mods::shader::CustomShaders CreateCustomShaders() {
         ++movie_decode_count;
       },
   };
+  shaders[UI_IMAGE_HASH] = {
+      .crc32 = UI_IMAGE_HASH,
+      .on_replace = [](reshade::api::command_list*) { return false; },
+      .on_drawn = [](reshade::api::command_list*) { frame_tracker.OnUiImage(); },
+  };
+  for (const uint32_t hash : {SWAP_GAMMA_FXAA_HASH, SWAP_GAMMA_8BIT_HASH, SWAP_GAMMA_8BIT_FXAA_HASH}) {
+    shaders[hash] = {
+        .crc32 = hash,
+        .on_replace = [hash](reshade::api::command_list*) {
+          TraceFrame(false);
+          frame_tracker.OnOtherSwapGamma(hash != SWAP_GAMMA_8BIT_HASH);
+          ++sdr_frame_count;
+          return false;
+        },
+    };
+  }
   return shaders;
 }
 
@@ -262,7 +305,8 @@ bool OnCopyTextureRegion(
   if (desc.type == reshade::api::resource_type::texture_2d
       && desc.texture.format == reshade::api::format::r10g10b10a2_unorm
       && desc.usage == (reshade::api::resource_usage::copy_dest | reshade::api::resource_usage::shader_resource)) {
-    hud_snapshot_taken = true;
+    frame_tracker.OnSnapshot();
+    trace_draws = false;
   }
   return false;
 }
@@ -308,6 +352,8 @@ int32_t __stdcall OnCreateShaderModule(
   std::vector<uint32_t> edited;
   if (shader.fingerprint == fh1ri::MOVIE_DECODE) {
     edited = shader.WithHash(MOVIE_DECODE_HASH);
+  } else if (shader.fingerprint == fh1ri::UI_IMAGE) {
+    edited = shader.WithHash(UI_IMAGE_HASH);
   } else if (shader.fingerprint != 0) {
     const auto composite = std::ranges::lower_bound(fh1ri::COMPOSITES, shader.fingerprint, {}, &fh1ri::Composite::fingerprint);
     if (composite != fh1ri::COMPOSITES.end() && composite->fingerprint == shader.fingerprint) {
@@ -369,9 +415,11 @@ void OnPresentDevOverride(
   if (frame % 600 == 0) {
     reshade::log::message(
         reshade::log::level::info,
-        std::format("fh1ri: composites edited {}, drawn {}, movie decodes {}, encoded frames {}, SDR frames {}",
+        std::format("fh1ri: composites edited {}, drawn {}, movie decodes {}, encoded frames {}, SDR frames {}, "
+                    "longest run without a swap {} composites, over 8: {}",
                     edited_composites.load(), composite_count.exchange(0), movie_decode_count.exchange(0),
-                    encoded_frame_count.exchange(0), sdr_frame_count.exchange(0))
+                    encoded_frame_count.exchange(0), sdr_frame_count.exchange(0), longest_run_without_swap.exchange(0),
+                    long_runs_without_swap.exchange(0))
             .c_str());
   }
   const auto path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev" / "fh1ri-override.ini";
@@ -420,6 +468,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
       reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
+      reshade::unregister_event<reshade::addon_event::draw>(OnTraceDraw);
+      reshade::unregister_event<reshade::addon_event::draw_indexed>(OnTraceDrawIndexed);
       break;
   }
 
@@ -436,7 +486,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     std::error_code error;
     if (std::filesystem::is_directory(renodx::utils::platform::GetCurrentProcessPath().parent_path() / "renodx-dev", error)) {
+      trace_frames = true;
       reshade::register_event<reshade::addon_event::present>(OnPresentDevOverride);
+      reshade::register_event<reshade::addon_event::draw>(OnTraceDraw);
+      reshade::register_event<reshade::addon_event::draw_indexed>(OnTraceDrawIndexed);
     }
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     reshade::unregister_addon(h_module);

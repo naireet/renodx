@@ -21,9 +21,12 @@ SDR white from before the game's tone map instead.
    log2 steps up to 12× SDR white. FM4's add-on scales the whole range instead, which needs a marker
    in alpha; DLSS drops alpha, so here the add-on tracks per frame whether the scene is encoded.
 3. **Swap gamma** (`swap_gamma_0x0D4A3B76`) and **HUD mask** (`hud_mask_0xE604A6D1`), the recomp's
-   host compute passes: the first is replaced on frames with an encoded scene, the second on frames
-   without one, so movies and 2D screens show as SDR. A full-screen movie (main menu, cutscenes) is drawn
-   over a composited scene, so a movie decode within the last second also counts as no scene.
+   host compute passes: the first is replaced on frames that show an encoded scene. The second splits the
+   picture into scene and SDR graphics. The recomp's own mask is all or nothing, so an element fading in over a
+   bright sky turned several times darker at once; here such pixels stay scene and get a blend of both.
+   Which frames show the scene (`frame_tracker.hpp`) follows from the order of the passes: movies and
+   full-screen pictures drawn over a composited scene are SDR graphics. Encoding is a latch, so the picture
+   doesn't alternate between HDR and SDR while the recomp holds back frames to build pipelines.
 4. **HDR output** (`hdr_output_0x4EFBC028`): decodes the scene, applies the grading sliders and rolls
    off to Peak Brightness. The HUD and host menus stay SDR at UI Brightness. The presenter's 8-bit
    stand-in image is upgraded to RGBA16F so the 10-bit codes reach it.
@@ -45,7 +48,8 @@ shadows) are there to taste.
 - **Plain SDR at UI Brightness:** 1080p output with an upscaler or a separate anti-aliasing method (the
   recomp skips its HUD mask there, since its copy of the frame has another size), FXAA, and the watermarked
   depth of field and vignette composite. The add-on goes by which passes run, not by the settings, so the
-  first few frames after a live change can be wrong.
+  first few frames after a live change can be wrong, and HDR starts about 30 frames after the first HUD.
+- Light grey HUD elements over a sky brighter than SDR white take on some of its brightness.
 - The size of the display doesn't matter: the output resolution is the recomp's setting.
 - After a live resolution switch the shadow directly under the car can show black stripes for a while. They are
   there with the add-on's look off too; not checked without the add-on.
@@ -67,6 +71,9 @@ being found (`renodx-dev` log line "composites edited 0"):
    `rexgpu-xenos.dll`. They get the size as a push constant, so their hashes don't depend on it.
 
 ## Automation
+
+With a `renodx-dev` folder next to the exe, the log gets a line whenever the way frames are made up changes, with
+the pixel shaders between the last composite and the HUD, and pass counts every 600 frames.
 
 `FORZA_AUTOPRESS_FIFO=<file>` makes the game tail a plain file of `INPUT[:seconds]` lines (`START`,
 `A`, `RT:8`). Title → `START`, `A`, `A` → free roam. Point `--user_data_root` at a copy of the saves. `CVAR:fh1_graphics_request=<n> <width> <height> 1 <mode>`

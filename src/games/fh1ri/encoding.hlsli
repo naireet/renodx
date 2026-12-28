@@ -18,4 +18,10 @@ float3 DecodeFh1Scene(float3 code) {
   return select(code <= FH1_CODE_KNEE, code * code, highlights);
 }
 
+float3 EncodeFh1Scene(float3 color) {
+  float3 highlights = FH1_CODE_KNEE
+                      + (1.f - FH1_CODE_KNEE) * log2(max(color, FH1_LINEAR_KNEE) / FH1_LINEAR_KNEE)
+                            / log2(FH1_LINEAR_MAX / FH1_LINEAR_KNEE);
+  return saturate(select(color <= FH1_LINEAR_KNEE, sqrt(max(color, 0.f)), highlights));
+}
 #endif  // SRC_GAMES_FH1RI_ENCODING_HLSLI_
