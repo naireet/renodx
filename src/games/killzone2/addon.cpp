@@ -492,6 +492,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       }
 
       reshade::register_event<reshade::addon_event::create_resource>(OnCreateFrontBuffer);
+      reshade::register_event<reshade::addon_event::create_resource>(OnCreatePostImage);
       reshade::register_event<reshade::addon_event::init_resource>(OnInitPostImage);
       reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
       reshade::register_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
