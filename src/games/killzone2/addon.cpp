@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_set>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -39,6 +40,10 @@ ShaderInjectData shader_injection;
 // through RenoDX's proxy; SDR leaves the game untouched. A Vulkan swap chain cannot change its
 // colour space live, so the choice applies at the next game start.
 float output_mode_hdr = 1.f;
+
+// Aim Depth of Field (0 to 1): how strong K2XPC's near blur is (the weapon when aiming). Read by the post compute module, not the
+// tone mapping, so it rides on that module's own push constants (OnCreatePostLayout, OnPushPostConstants).
+float aim_depth_of_field = 1.f;
 
 void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
@@ -104,6 +109,16 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .parse = [](float value) { return value * 0.01f; },
         },
         new renodx::utils::settings::Setting{
+            .key = "FxAimDepthOfField",
+            .binding = &aim_depth_of_field,
+            .default_value = 100.f,
+            .label = "Aim Depth of Field",
+            .section = "Effects",
+            .tooltip = "Strength of the near blur (the weapon when aiming down sights): smaller blur discs, not a blend. 100 = the game's own. Distant and cut-scene depth of field stay as they are. Needs DEPTH OF FIELD on and POST EFFECTS RESOLUTION above ORIGINAL.",
+            .max = 100.f,
+            .parse = [](float value) { return value * 0.01f; },
+        },
+        new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = "SDR output is selected: this mod stays inactive until HDR is selected and the game restarts.",
             .section = "Status",
@@ -130,6 +145,7 @@ void OnPresetOff() {
       {"ColorGradeBlowout", 0.f},
       {"ColorGradeFlare", 0.f},
       {"FxOverbright", 0.f},
+      {"FxAimDepthOfField", 100.f},
   });
 }
 
@@ -226,6 +242,70 @@ bool OnCreatePostImageView(
   if (!post_images.upgraded.contains(resource.handle)) return false;
   desc.format = reshade::api::format::r16g16b16a16_float;
   return true;
+}
+
+// The post compute module's layout (one 48-byte compute push range at 0, gpu/post_hd.cpp) grows by one value, Aim Depth of Field,
+// and each push K2XPC makes to it is followed by that value. Other K2XPC compute layouts with the same range only grow too. This runs
+// before RenoDX's own layout change (registered first), which then puts its range after ours.
+std::mutex post_layouts_mutex;
+std::unordered_set<uint64_t> post_layouts;
+thread_local std::vector<reshade::api::pipeline_layout_param> post_layout_params;
+thread_local bool post_layout_pending = false;
+
+bool IsPostPushRange(const reshade::api::pipeline_layout_param& param, uint32_t count) {
+  return param.type == reshade::api::pipeline_layout_param_type::push_constants
+         && param.push_constants.visibility == reshade::api::shader_stage::compute
+         && param.push_constants.binding == 0
+         && param.push_constants.count == count;
+}
+
+bool OnCreatePostLayout(reshade::api::device* device, uint32_t& param_count, reshade::api::pipeline_layout_param*& params) {
+  post_layout_pending = false;
+  if (device->get_api() != reshade::api::device_api::vulkan) return false;
+  for (uint32_t index = 0; index < param_count; ++index) {
+    if (!IsPostPushRange(params[index], 12)) continue;
+    post_layout_params.assign(params, params + param_count);
+    post_layout_params[index].push_constants.count = 13;
+    params = post_layout_params.data();
+    post_layout_pending = true;
+    return true;
+  }
+  return false;
+}
+
+void OnInitPostLayout(
+    reshade::api::device* device,
+    uint32_t param_count,
+    const reshade::api::pipeline_layout_param* params,
+    reshade::api::pipeline_layout layout) {
+  if (!post_layout_pending) return;
+  post_layout_pending = false;
+  {
+    std::scoped_lock lock(post_layouts_mutex);
+    post_layouts.insert(layout.handle);
+  }
+  reshade::log::message(reshade::log::level::info, "killzone2: post effects layout found, Aim Depth of Field is live.");
+}
+
+void OnDestroyPostLayout(reshade::api::device* device, reshade::api::pipeline_layout layout) {
+  std::scoped_lock lock(post_layouts_mutex);
+  post_layouts.erase(layout.handle);
+}
+
+void OnPushPostConstants(
+    reshade::api::command_list* cmd_list,
+    reshade::api::shader_stage stages,
+    reshade::api::pipeline_layout layout,
+    uint32_t layout_param,
+    uint32_t first,
+    uint32_t count,
+    const void* values) {
+  if (stages != reshade::api::shader_stage::compute || first != 0) return;
+  {
+    std::scoped_lock lock(post_layouts_mutex);
+    if (!post_layouts.contains(layout.handle)) return;
+  }
+  cmd_list->push_constants(reshade::api::shader_stage::compute, layout, layout_param, 12, 1, &aim_depth_of_field);
 }
 
 #ifndef NDEBUG
@@ -338,6 +418,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       reshade::register_event<reshade::addon_event::init_resource>(OnInitPostImage);
       reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
       reshade::register_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
+      reshade::register_event<reshade::addon_event::create_pipeline_layout>(OnCreatePostLayout);
+      reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPostLayout);
+      reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPostLayout);
+      reshade::register_event<reshade::addon_event::push_constants>(OnPushPostConstants);
 
       // Vulkan: engine pipelines carry a 64-byte fragment push constant range; append after it.
       renodx::mods::shader::allow_multiple_push_constants = true;
@@ -357,6 +441,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         reshade::unregister_event<reshade::addon_event::init_resource>(OnInitPostImage);
         reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
         reshade::unregister_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
+        reshade::unregister_event<reshade::addon_event::create_pipeline_layout>(OnCreatePostLayout);
+        reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPostLayout);
+        reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPostLayout);
+        reshade::unregister_event<reshade::addon_event::push_constants>(OnPushPostConstants);
         renodx::mods::swapchain::Use(fdw_reason, &shader_injection);
         renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
       }

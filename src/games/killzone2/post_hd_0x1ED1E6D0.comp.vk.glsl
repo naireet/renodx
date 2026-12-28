@@ -14,9 +14,13 @@ layout(set = 0, binding = 4) uniform sampler2D E;
 layout(set = 0, binding = 5) uniform writeonly image2D narrow; // 0 to 255, whole numbers as on the console
 layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D wide; // 0 to 4095.9, the console's 12.4 fixed point
 layout(std430, set = 0, binding = 7) readonly buffer P { vec4 v[]; } par;
-layout(push_constant) uniform K { int w, h, n, at; float a, b, c, d; int flags, F; float rx, ry; };
+// RenoDX: dof, the add-on's Aim Depth of Field (0 to 1), pushed after K2XPC's 48 bytes (addon.cpp grows the range).
+layout(push_constant) uniform K { int w, h, n, at; float a, b, c, d; int flags, F; float rx, ry; float dof; };
 #define PAR(k) par.v[(k) >> 2][(k) & 3]
 const vec3 LUM = vec3(0.299999982, 0.589999974, 0.109999999);
+// RenoDX: the scale for how far out of focus a pixel is: dof where the blur is near (FUZZY marks it red), else 1. Scaling that amount
+// shrinks the disc and its fade-in together, as a weaker blur would, instead of mixing a sharp and a blurred picture.
+float near_scale(vec4 f) { return f.r > 0.5 / 255.0 ? dof : 1.0; }
 void put(ivec2 p, vec4 v) { imageStore(narrow, p, floor(clamp(v, 0.0, 255.0) + 0.002) / 255.0); }
 // RenoDX: as put, but colour above 255 is kept for the overbright where the image is upgraded to RGBA16F (the glow, INTEGRATE and ADD); in 8 bits it clips as before.
 void put_over(ivec2 p, vec4 v) { vec4 q = floor(clamp(v, 0.0, 255.0) + 0.002); imageStore(narrow, p, vec4(mix(q.rgb, v.rgb, greaterThan(v.rgb, vec3(255.0))), q.a) / 255.0); }
@@ -35,7 +39,7 @@ void main() {
   } else if (OP == BLUR_ALPHA) { // the outer ones of alpha count up to twice (g.z)
     vec4 s = vec4(0); for (int k = 0; k < n; k++) { vec4 g = par.v[at + k]; s += textureLod(A, uv + vec2(a, b) * g.x, 0.0) * g.yyyz; } put(p, s * 255.0);
   } else if (OP == FUZZY) { // depth -> how far out of focus. n x n pixels of the depth for each
-    float s = 0.0; for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) s += floor(clamp(a * depth_of(texel(A, p * n + ivec2(x, y))) + b, 0.0, 1.0) * c * 255.0); put(p, vec4(0, 0, 0, s / float(n * n)));
+    float s = 0.0; for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) s += floor(clamp(a * depth_of(texel(A, p * n + ivec2(x, y))) + b, 0.0, 1.0) * c * 255.0); put(p, vec4(a < 0.0 ? 255.0 : 0.0, 0, 0, s / float(n * n))); // RenoDX: red marks near blur (less out of focus further away: the weapon when aiming); nothing else reads it
   } else if (OP == CAPTURE) { // what shines: brightness, over-brightness and a curve over the depth. A: the picture, 2n x 2n pixels, B: the depth, n x n
     vec4 s = vec4(0); vec2 one = 1.0 / vec2(textureSize(A, 0));
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { ivec2 q = p * n + ivec2(x, y); vec4 t = textureLod(A, vec2(q * 2 + 1) * one, 0.0); float z = clamp(depth_of(texel(B, q)) * 127.0 - 0.5, 0.0, 127.0);
@@ -63,7 +67,7 @@ void main() {
     float g = textureLod(B, uv, 0.0).a; if (g < 0.5 / 255.0) { imageStore(wide, p, vec4(0)); return; }
     vec4 s = vec4(0); for (int y = 0; y < F; y++) for (int x = 0; x < F; x++) { vec4 t = texel(A, p * F + ivec2(x, y)); s += vec4(t.rgb, 1.0) * weight(t.a); } imageStore(wide, p, s * g);
   } else if (OP == FAR_BLUR) { // the disc on that picture; alpha says whether there is one. a: pixels between two points of the console's grid, at the largest
-    float reach = textureLod(B, uv, 0.0).a * a; if (reach * float(F) < 1.4) { imageStore(narrow, p, vec4(0)); return; }
+    vec4 focus = textureLod(B, uv, 0.0); float reach = focus.a * a * near_scale(focus); if (reach * float(F) < 1.4) { imageStore(narrow, p, vec4(0)); return; }
     int m = reach > 1.6 ? 2 : 1, e = 3 * m + m / 2; float lim = 3.3 * float(m); vec4 s = vec4(0); vec2 one = vec2(rx, ry) * reach / float(m) / size;
     for (int y = -e; y <= e; y++) for (int x = -e; x <= e; x++) if (float(x * x + y * y) <= lim * lim) s += textureLod(A, uv + vec2(x, y) * one, 0.0);
     imageStore(narrow, p, s.a > 0.001 ? vec4(s.rgb / s.a, 1.0) : vec4(0));
@@ -78,7 +82,7 @@ void main() {
         for (int k = 0; k < m; k++) { vec4 t = texel(A, ivec2(floor(vec2(p) + reach * (m > 1 ? float(2 * k + 1 - m) / float(m - 1) : 0.0) + 0.5))); s += vec4(t.rgb, 1.0) * weight(t.a); }
         o = floor(vec4(min(s.rgb / s.a * 255.0 + 0.002, vec3(255)) * (v.x + 1.0) / 256.0, v.x)); ob = (s.a / float(m) - 1.0) * (v.x / 255.0); } }
     if ((flags & 2) != 0) { // up to 37 samples in a disc whose size is how far out of focus the pixel is
-      float fz = floor(textureLod(C, uv, 0.0).a * 255.0 + 0.02); if (fz > 0.0) {
+      vec4 focus = textureLod(C, uv, 0.0); float fz = floor(focus.a * 255.0 + 0.02) * near_scale(focus); if (fz > 0.0) {
         float reach = fz * c, t = min(fz * (1.00392163 / 16.0), 1.0), mean = 1.0; vec4 s = vec4(0); // mean: the samples' mean weight (the large discs, D, are 8-bit: none)
         if (reach >= 2.0) { s = textureLod(D, uv, 0.0); if (s.a > 0.01) s.rgb /= s.a; else s.a = 0.0; }
         if (s.a == 0.0) { float fsum = 0.0; for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { if (x * x + y * y > 10) continue; ivec2 q = ivec2(floor(vec2(p) + vec2(x, y) * vec2(rx, ry) * reach + 0.5)); vec4 k = texel(A, q); float f = textureLod(C, (vec2(q) + 0.5) / size, 0.0).a; s += vec4(k.rgb, 1.0) * weight(k.a) * f; fsum += f; } s.rgb /= max(s.a, 1e-4); mean = fsum > 1e-4 ? s.a / fsum : 1.0; }
