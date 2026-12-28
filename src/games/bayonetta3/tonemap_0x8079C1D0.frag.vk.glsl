@@ -1,6 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Bayonetta 3 tonemap stage (B3-Express 0.5.0, translated guest shader, decompiled with spirv-cross).
-// Vanilla maths verbatim; RenoDX additions are the specialization constants and the block after the output.
+// Vanilla maths verbatim; RenoDX additions are the injected push constants and the block after the output.
 
 
 
@@ -59,18 +60,11 @@ layout(push_constant, std430) uniform _57_59
 {
 
     layout(offset = 16) vec4 _m0;
-
+#include "./include/injection_members.glsl"
 } _59;
 
-// RenoDX settings (ShaderInjectData in shared.h), written into these defaults when the module is created.
-layout(constant_id = 100) const float rdx_peak_nits = 0.0;
-layout(constant_id = 101) const float rdx_game_nits = 0.0;
-layout(constant_id = 102) const float rdx_ui_nits = 0.0;
-layout(constant_id = 103) const float rdx_tone_map_type = 0.0;
-layout(constant_id = 104) const float rdx_gamma_correction = 0.0;
-layout(constant_id = 105) const float rdx_swap_chain_output_preset = 0.0;
-layout(constant_id = 106) const float rdx_output_hdr = 0.0;
-layout(constant_id = 107) const float rdx_debug_mode = 0.0;
+#define RDX _59
+#include "./include/renodx.glsl"
 
 
 

@@ -1,10 +1,11 @@
 #ifndef SRC_GAMES_BAYONETTA3_SHARED_H_
 #define SRC_GAMES_BAYONETTA3_SHARED_H_
 
-// Shader injection rides on Vulkan push constants. B3-Express's guest pipeline layouts already push
-// 32 bytes to every graphics stage (viewport/depth at 0, alpha test and sprite flip at 16), so the
-// replaced guest shaders read these members from offset 32 (tonemap_0x8079C1D0.frag.vk.glsl mirrors
-// the order). RenoDX's own swapchain proxy pipeline has no other push constants and uses 0.
+// Shader injection rides on Vulkan push constants. B3-Express's guest pipeline layouts push 32 bytes to every
+// graphics stage (viewport/depth at 0, alpha test and sprite flip at 16); the add-on widens that range and pushes
+// this struct at offset 32 after each guest push (addon.cpp OnPushConstants). The replaced guest stages read it
+// through include/injection_members.glsl, which mirrors this order. RenoDX's own swapchain proxy pipeline has no
+// other push constants and reads it from 0.
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;
@@ -15,6 +16,16 @@ struct ShaderInjectData {
   float swap_chain_output_preset;
   float output_hdr;
   float debug_mode;
+
+  float color_grade_exposure;
+  float color_grade_highlights;
+  float color_grade_shadows;
+  float color_grade_contrast;
+
+  float color_grade_saturation;
+  float color_grade_highlight_saturation;
+  float color_grade_blowout;
+  float color_grade_flare;
 };
 
 #ifndef __cplusplus

@@ -1,6 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Bayonetta 3 FXAA (guest fragment stage 0x38ED1583, B3-Express 0.5.0, decompiled with spirv-cross), vanilla except its
-// output: the window texture is RGBA16 UNORM, so the menus and HUD blend over it with the 8-bit target's clamp. Light above
+// output: the scene grade (include/renodx.glsl, before the menus and HUD draw), and the window texture is RGBA16 UNORM, so the menus and HUD blend over it with the 8-bit target's clamp. Light above
 // 1.0 is carried in alpha, which the game's later draws never write: rgb scaled to a maximum of 1 (hue kept) and alpha the
 // scale above 1 over 7. The swapchain proxy (swap_chain_proxy_pixel_shader.frag.slang) undoes it.
 
@@ -17,7 +18,10 @@ layout(set = 1, binding = 4, std140) uniform _36_38
 layout(push_constant, std430) uniform _43_45
 {
     layout(offset = 16) vec4 _m0;
+#include "./include/injection_members.glsl"
 } _45;
+#define RDX _45
+#include "./include/renodx.glsl"
 
 layout(set = 1, binding = 34) uniform sampler2D _42;
 
@@ -489,7 +493,7 @@ void main()
         // RenoDX: rgb scaled to a maximum of 1 (hue kept), alpha the scale above 1 over 7. The top-left 16x16 block
         // carries the marker alpha 0.3125 instead, so the proxy only decodes images this stage wrote. Carrier values
         // next to the marker are moved off it.
-        vec3 rdx_c = max(_25.rgb, vec3(0.0));
+        vec3 rdx_c = RdxGradeScene(max(_25.rgb, vec3(0.0)));
         float rdx_s = max(max(rdx_c.r, max(rdx_c.g, rdx_c.b)), 1.0);
         float rdx_a = clamp((rdx_s - 1.0) / 7.0, 0.0, 1.0);
         if (abs(rdx_a - 0.3125) < 0.004) rdx_a = rdx_a < 0.3125 ? 0.3085 : 0.3165;

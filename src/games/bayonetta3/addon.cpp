@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -19,10 +18,11 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <shared_mutex>
 #include <string>
 #include <system_error>
-#include <unordered_map>
 #include <vector>
 
 #include <deps/imgui/imgui.h>
@@ -57,12 +57,6 @@ ShaderInjectData shader_injection;
 
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     {
-        // The tone map stages are made once, with these values written into them (OnCreateShaderModule).
-        new renodx::utils::settings::Setting{
-            .value_type = renodx::utils::settings::SettingValueType::TEXT,
-            .label = "Tone mapping and brightness changes apply after restarting the game.",
-            .section = "Tone Mapping",
-        },
         new renodx::utils::settings::Setting{
             .key = "ToneMapType",
             .binding = &shader_injection.tone_map_type,
@@ -92,7 +86,49 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
         {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
         {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
+        // The scene grade (include/renodx.glsl, in the FXAA stage before the HUD and menus draw). Shown in every
+        // settings mode: there is no tone mapper choice to hide them behind.
+        {"ColorGradeExposure", {.binding = &shader_injection.color_grade_exposure, .is_visible = [] { return true; }}},
+        {"ColorGradeHighlights", {.binding = &shader_injection.color_grade_highlights, .is_visible = [] { return true; }}},
+        {"ColorGradeShadows", {.binding = &shader_injection.color_grade_shadows, .is_visible = [] { return true; }}},
+        {"ColorGradeContrast", {.binding = &shader_injection.color_grade_contrast}},
+        {"ColorGradeSaturation", {.binding = &shader_injection.color_grade_saturation}},
+        {"ColorGradeHighlightSaturation", {.binding = &shader_injection.color_grade_highlight_saturation, .is_visible = [] { return true; }}},
+        {"ColorGradeBlowout", {.binding = &shader_injection.color_grade_blowout, .is_visible = [] { return true; }}},
+        {"ColorGradeFlare", {.binding = &shader_injection.color_grade_flare, .is_visible = [] { return true; }}},
     }),
+    {
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Recommended",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "The tested look: HDR tone mapping with the game's own grade (every color grading slider neutral)."
+                       "\nLeaves brightness (peak, game and UI nits) and gamma correction untouched.",
+            .on_change = []() {
+              renodx::utils::settings::UpdateSettings({
+                  {"ToneMapType", 1.f},
+                  {"OutputMode", 1.f},
+                  {"ColorGradeExposure", 1.f},
+                  {"ColorGradeHighlights", 50.f},
+                  {"ColorGradeShadows", 50.f},
+                  {"ColorGradeContrast", 50.f},
+                  {"ColorGradeSaturation", 50.f},
+                  {"ColorGradeHighlightSaturation", 50.f},
+                  {"ColorGradeBlowout", 0.f},
+                  {"ColorGradeFlare", 0.f},
+              });
+            },
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Reset All",
+            .section = "Options",
+            .group = "button-line-0",
+            .tooltip = "Every setting back to its default, brightness included.",
+            .on_change = []() { renodx::utils::settings::ResetSettings(); },
+        },
+    },
     {
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -123,54 +159,94 @@ struct ShaderModuleCreateInfo {
 using CreateShaderModule = int32_t(__stdcall*)(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module);
 CreateShaderModule original_create_shader_module = nullptr;
 
-// The tone map stages are swapped as modules, by the CRC32 of the recomp's SPIR-V. B3-Express makes every stage with
-// vkCreateShaderModule, at draws and in its shader preparation workers, and links them through pipeline libraries,
-// which RenoDX's pipeline replacement does not follow. The settings are the replacement's specialization constants
-// 100-107 (ShaderInjectData order) and their defaults are rewritten here, so the recomp's pipelines need neither
-// specialization info nor push constants, and its preparation compiles the replacement into the driver's cache.
+// The tone map and FXAA stages are swapped as modules, by the CRC32 of the recomp's SPIR-V. B3-Express makes every
+// stage with vkCreateShaderModule, at draws and in its shader preparation workers, and links them through pipeline
+// libraries, which RenoDX's pipeline replacement does not follow; its preparation compiles the replacements into the
+// driver's cache like any other stage.
 int32_t __stdcall OnCreateShaderModule(void* device, const ShaderModuleCreateInfo* create_info, const void* allocator, uint64_t* shader_module) {
   const auto original_hash = renodx::utils::hash::ComputeCRC32(
       reinterpret_cast<const uint8_t*>(create_info->code), create_info->code_size);
   const auto custom_shader = custom_shaders.find(original_hash);
   if (custom_shader == custom_shaders.end()) return original_create_shader_module(device, create_info, allocator, shader_module);
 
-  const auto& replacement_code = custom_shader->second.code;
-  std::vector<uint32_t> words(replacement_code.size() / sizeof(uint32_t));
-  std::memcpy(words.data(), replacement_code.data(), words.size() * sizeof(uint32_t));
-  constexpr uint32_t OP_DECORATE = 71;
-  constexpr uint32_t OP_SPEC_CONSTANT = 50;
-  constexpr uint32_t DECORATION_SPEC_ID = 1;
-  constexpr uint32_t FIRST_SETTING_SPEC_ID = 100;
-  const auto setting_values = std::bit_cast<std::array<float, sizeof(ShaderInjectData) / sizeof(float)>>(shader_injection);
-  std::unordered_map<uint32_t, uint32_t> spec_id_by_result;
-  // SPIR-V puts decorations before types and constants, so each spec constant's SpecId is known when it is reached.
-  for (size_t index = 5; index < words.size();) {
-    const uint32_t word_count = words[index] >> 16;
-    const uint32_t opcode = words[index] & 0xFFFFu;
-    if (word_count == 0 || index + word_count > words.size()) break;
-    if (opcode == OP_DECORATE && word_count == 4 && words[index + 2] == DECORATION_SPEC_ID) {
-      spec_id_by_result[words[index + 1]] = words[index + 3];
-    } else if (opcode == OP_SPEC_CONSTANT && word_count == 4) {
-      const auto spec_id = spec_id_by_result.find(words[index + 2]);
-      if (spec_id != spec_id_by_result.end() && spec_id->second >= FIRST_SETTING_SPEC_ID
-          && spec_id->second - FIRST_SETTING_SPEC_ID < setting_values.size()) {
-        words[index + 3] = std::bit_cast<uint32_t>(setting_values[spec_id->second - FIRST_SETTING_SPEC_ID]);
-      }
-    }
-    index += word_count;
-  }
-
   auto replacement_create_info = *create_info;
-  replacement_create_info.code_size = words.size() * sizeof(uint32_t);
-  replacement_create_info.code = words.data();
+  replacement_create_info.code_size = custom_shader->second.code.size();
+  replacement_create_info.code = reinterpret_cast<const uint32_t*>(custom_shader->second.code.data());
   const auto result = original_create_shader_module(device, &replacement_create_info, allocator, shader_module);
   reshade::log::message(
       reshade::log::level::info,
-      std::format("bayonetta3: stage 0x{:08X} replaced as a module (peak {}, game {}, type {}), result {}",
-                  original_hash, shader_injection.peak_white_nits, shader_injection.diffuse_white_nits,
-                  shader_injection.tone_map_type, result)
-          .c_str());
+      std::format("bayonetta3: stage 0x{:08X} replaced as a module, result {}", original_hash, result).c_str());
   return result;
+}
+
+// The guest pipeline layouts' one push constant range (32 bytes, every graphics stage) is widened by ShaderInjectData,
+// and the add-on pushes it after each of the guest's pushes with that layout, so the replaced stages read the
+// settings live (include/injection_members.glsl). Push constant contents outlive pipeline binds with the same layout.
+constexpr uint32_t GUEST_PUSH_DWORDS = 8;
+constexpr uint32_t INJECTION_DWORDS = sizeof(ShaderInjectData) / sizeof(uint32_t);
+
+struct WidenedLayouts {
+  std::shared_mutex mutex;
+  std::vector<uint64_t> handles;
+};
+WidenedLayouts widened_layouts;
+thread_local std::vector<reshade::api::pipeline_layout_param> widened_layout_params;
+
+bool OnCreatePipelineLayout(reshade::api::device* device, uint32_t& param_count, reshade::api::pipeline_layout_param*& params) {
+  if (device->get_api() != reshade::api::device_api::vulkan) return false;
+  int32_t push_index = -1;
+  for (uint32_t index = 0; index < param_count; ++index) {
+    if (params[index].type != reshade::api::pipeline_layout_param_type::push_constants) continue;
+    if (push_index != -1) return false;
+    push_index = static_cast<int32_t>(index);
+  }
+  if (push_index == -1) return false;
+  const auto& guest_range = params[push_index].push_constants;
+  if (guest_range.binding != 0 || guest_range.count != GUEST_PUSH_DWORDS) return false;
+  if (!renodx::utils::bitwise::HasAnyFlag(guest_range.visibility, reshade::api::shader_stage::pixel)) return false;
+
+  widened_layout_params.assign(params, params + param_count);
+  widened_layout_params[push_index].push_constants.count = GUEST_PUSH_DWORDS + INJECTION_DWORDS;
+  params = widened_layout_params.data();
+  return true;
+}
+
+void OnInitPipelineLayout(
+    reshade::api::device* device,
+    uint32_t param_count,
+    const reshade::api::pipeline_layout_param* params,
+    reshade::api::pipeline_layout layout) {
+  for (uint32_t index = 0; index < param_count; ++index) {
+    if (params[index].type != reshade::api::pipeline_layout_param_type::push_constants) continue;
+    if (params[index].push_constants.binding != 0 || params[index].push_constants.count != GUEST_PUSH_DWORDS + INJECTION_DWORDS) continue;
+    const std::unique_lock lock(widened_layouts.mutex);
+    widened_layouts.handles.push_back(layout.handle);
+    reshade::log::message(
+        reshade::log::level::info,
+        std::format("bayonetta3: guest pipeline layout 0x{:X} carries the settings at offset {}", layout.handle, GUEST_PUSH_DWORDS * 4).c_str());
+    return;
+  }
+}
+
+void OnDestroyPipelineLayout(reshade::api::device* device, reshade::api::pipeline_layout layout) {
+  const std::unique_lock lock(widened_layouts.mutex);
+  std::erase(widened_layouts.handles, layout.handle);
+}
+
+void OnPushConstants(
+    reshade::api::command_list* cmd_list,
+    reshade::api::shader_stage stages,
+    reshade::api::pipeline_layout layout,
+    uint32_t layout_param,
+    uint32_t first,
+    uint32_t count,
+    const void* values) {
+  if (first >= GUEST_PUSH_DWORDS) return;
+  {
+    const std::shared_lock lock(widened_layouts.mutex);
+    if (std::ranges::find(widened_layouts.handles, layout.handle) == widened_layouts.handles.end()) return;
+  }
+  cmd_list->push_constants(stages, layout, layout_param, GUEST_PUSH_DWORDS, INJECTION_DWORDS, &shader_injection);
 }
 
 void OnInitDevice(reshade::api::device* device) {
@@ -514,6 +590,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_DETACH:
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDeviceSwapChainClone);
+      reshade::unregister_event<reshade::addon_event::push_constants>(OnPushConstants);
+      reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
+      reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
+      reshade::unregister_event<reshade::addon_event::create_pipeline_layout>(OnCreatePipelineLayout);
       reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
       if (original_create_shader_module != nullptr) {
         renodx::utils::detour::Uninstall(std::array{
@@ -538,6 +618,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+    reshade::register_event<reshade::addon_event::create_pipeline_layout>(OnCreatePipelineLayout);
+    reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
+    reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
+    reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
     reshade::register_event<reshade::addon_event::init_device>(OnInitDeviceSwapChainClone);
     // After the resource upgrade's own copy handler, so the blit that finds a missed window texture still reads the
     // original and the new clone is first drawn into by the next frame.
