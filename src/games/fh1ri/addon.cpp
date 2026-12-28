@@ -83,7 +83,8 @@ std::atomic_uint32_t sdr_frame_count = 0;
 std::atomic_uint32_t hdr_output_count = 0;
 // Counted here, below Streamline, and so independent of what it reports.
 std::atomic_uint32_t presents_per_second = 0;
-float show_frame_generation = 1.f;
+float show_frame_generation = 0.f;
+constexpr auto NOTICE_TIME = std::chrono::seconds(5);
 
 enum class FrameGeneration : uint8_t {
   NOT_IN_USE = 0,
@@ -103,12 +104,48 @@ bool IsFrameGenerationInUse() {
   return GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE;
 }
 
+// The number of the recomp's last message for the player, 0 for none.
+uint32_t GetFrameGenerationNotice(std::span<char> text) {
+  static const auto get_notice = reinterpret_cast<uint32_t (*)(char*, uint32_t)>(
+      GetProcAddress(GetModuleHandleW(L"rexruntime.dll"), "rexui_FrameGenerationNotice"));
+  if (get_notice == nullptr) return 0;
+  return get_notice(text.data(), static_cast<uint32_t>(text.size()));
+}
+
+// ReShade draws this on every shown frame, real or generated, after frame generation.
 void OnFrameGenerationStatus(reshade::api::effect_runtime* runtime) {
-  if (show_frame_generation == 0.f) return;
   std::array<char, 256> text = {};
-  if (GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE) {
+  if (show_frame_generation != 0.f && GetFrameGeneration(text) != FrameGeneration::NOT_IN_USE) {
     ImGui::Text("%s   counted %u", text.data(), presents_per_second.load());
   }
+
+  static uint32_t shown_notice = 0;
+  static std::chrono::steady_clock::time_point notice_end;
+  const auto now = std::chrono::steady_clock::now();
+  const uint32_t notice = GetFrameGenerationNotice(text);
+  if (notice != shown_notice) {
+    shown_notice = notice;
+    notice_end = now + NOTICE_TIME;
+  }
+  if (notice == 0 || now >= notice_end) return;
+
+  const ImVec2 display_size = ImGui::GetIO().DisplaySize;
+  const float font_size = display_size.y / 40.f;
+  // ReShade's own font scale comes on top of the size asked for. Long messages get smaller to fit.
+  ImGui::PushFont(nullptr, font_size);
+  float scale = font_size / ImGui::GetFontSize();
+  scale *= (std::min)(1.f, (display_size.x * 0.8f) / (ImGui::CalcTextSize(text.data()).x * scale));
+  ImGui::PopFont();
+  ImGui::PushFont(nullptr, font_size * scale);
+  const ImVec2 text_size = ImGui::CalcTextSize(text.data());
+  const ImVec2 position = {display_size.x - text_size.x - (font_size * 1.5f), font_size * 1.5f};
+  auto* draw_list = ImGui::GetForegroundDrawList(nullptr);
+  draw_list->AddRectFilled(
+      {position.x - (font_size * 0.6f), position.y - (font_size * 0.4f)},
+      {position.x + text_size.x + (font_size * 0.6f), position.y + text_size.y + (font_size * 0.4f)},
+      IM_COL32(0, 0, 0, 190), font_size * 0.3f);
+  draw_list->AddText(position, IM_COL32(255, 255, 255, 255), text.data());
+  ImGui::PopFont();
 }
 
 // Every shown frame, generated ones included.
@@ -140,7 +177,7 @@ void OnFrameGenerationPresent(reshade::api::effect_runtime* runtime) {
   gaps.clear();
 
   // An effect would run after frame generation, on real and generated frames apart.
-  if (!runtime->get_effects_state()) return;
+  if (!IsFrameGenerationInUse() || !runtime->get_effects_state()) return;
   bool has_active_technique = false;
   runtime->enumerate_techniques(
       nullptr,
@@ -362,11 +399,11 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .is_visible = &IsFrameGenerationInUse,
         },
         new renodx::utils::settings::Setting{
-            .key = "FrameGenerationStatus",
+            .key = "FrameGenerationStatusLine",
             .binding = &show_frame_generation,
             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-            .default_value = 1.f,
-            .label = "Show status on screen",
+            .default_value = 0.f,
+            .label = "Always show the status line",
             .section = "Frame Generation",
             .is_visible = &IsFrameGenerationInUse,
         },
@@ -403,7 +440,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
                             .c_str());
 
   static bool frame_generation_registered = false;
-  if (!frame_generation_registered && IsFrameGenerationInUse()) {
+  if (!frame_generation_registered && (IsFrameGenerationInUse() || GetFrameGenerationNotice({}) != 0)) {
     frame_generation_registered = true;
     reshade::register_overlay("OSD", OnFrameGenerationStatus);
     reshade::register_event<reshade::addon_event::reshade_present>(OnFrameGenerationPresent);

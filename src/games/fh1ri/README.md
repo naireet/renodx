@@ -37,6 +37,19 @@ SDR white from before the game's tone map instead.
   The other `present_hdr_*` keys no longer matter: Peak / Game / UI Brightness do.
 - ReShade 6.9 through the global Vulkan layer (a `ReShade.ini` next to `forza.exe`).
 
+## DLSS Frame Generation
+
+Optional, and not part of this add-on alone: it needs patched `rexruntime.dll` and `rexgpu-xenos.dll` (SDK
+`a3d8a64a`, NVIDIA Streamline 2.14.16). `frame-generation.ini` next to `forza.exe` has `Enabled` and `FrameCap`, the
+limit of the real frames. F10 on its own switches it.
+
+- The recomp encodes the finished scRGB picture as HDR10 after this add-on's HDR output pass and hands that to
+  Streamline, together with the frame without its HUD. That one comes from a second swap gamma pass with its own hash
+  (`0xB3AF0CAA`), which the add-on replaces like the first. The look is the same with frame generation on and off.
+- Short messages at the top right tell when it starts, is switched, or doesn't work although it should. ReShade draws
+  them after frame generation, alike on real and generated frames. A permanent status line is an option.
+- ReShade effects are switched off while it is loaded, since they would run on real and generated frames apart.
+
 ## Look
 
 The defaults are neutral: up to about half of SDR white the picture is the game's own grade, with no added
