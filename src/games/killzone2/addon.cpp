@@ -150,6 +150,54 @@ void OnPresetOff() {
   });
 }
 
+// MSAA OFF: the engine's one-sample surfaces of picture size (G-buffer, the depth packed into four bytes) share the front buffer's
+// format and size, and RGBA16F breaks what they pack (see-through objects, 2026-12-28). Then the front buffer rules stay off and the
+// picture is SDR. K2XPC writes port_settings.txt when MSAA changes in the menu and makes every surface again, so the file is read
+// again (when it changed) before each candidate is created. The rules have no index, so their completed flag is only used here.
+std::filesystem::path port_settings_path;
+
+bool OnCreateFrontBuffer(
+    reshade::api::device* device,
+    reshade::api::resource_desc& desc,
+    reshade::api::subresource_data* initial_data,
+    reshade::api::resource_usage initial_state) {
+  if (desc.type != reshade::api::resource_type::texture_2d
+      || desc.texture.format != reshade::api::format::b8g8r8a8_typeless
+      || desc.texture.samples != 1
+      || !renodx::utils::bitwise::HasAnyFlag(desc.usage, reshade::api::resource_usage::render_target)) {
+    return false;
+  }
+  static std::mutex mutex;
+  static std::filesystem::file_time_type read_time;
+  static int msaa_off = -1;
+  std::scoped_lock lock(mutex);
+  std::error_code error;
+  const auto write_time = std::filesystem::last_write_time(port_settings_path, error);
+  if (msaa_off == -1 || (!error && write_time != read_time)) {
+    if (!error) read_time = write_time;
+    std::ifstream port_settings(port_settings_path);
+    std::string key;
+    int value = 0;
+    int off = 0;
+    while (port_settings >> key >> value) {
+      if (key == "msaa") off = value == 1 ? 1 : 0;
+    }
+    if (off != msaa_off) {
+      msaa_off = off;
+      reshade::log::message(off != 0 ? reshade::log::level::warning : reshade::log::level::info,
+                            off != 0 ? "killzone2: MSAA OFF: the front buffer can't be told from the G-buffer, so the picture is SDR."
+                                     : "killzone2: MSAA on: the front buffer is upgraded to RGBA16F.");
+    }
+  }
+  auto* data = renodx::utils::data::Get<renodx::utils::resource::upgrade::DeviceData>(device);
+  if (data == nullptr) return false;
+  for (size_t index = 0; index < data->upgrade_infos.size() && index < data->upgrade_completed.size(); ++index) {
+    if (data->upgrade_infos[index].old_format != reshade::api::format::b8g8r8a8_typeless) continue;
+    data->upgrade_completed[index].store(msaa_off != 0, std::memory_order_release);
+  }
+  return false;
+}
+
 // post_hd's storage images (R8G8B8A8, always 16:9; their size follows POST EFFECTS RESOLUTION, not the screen). images() makes a
 // set in one order each time that setting changes: velocity, focus, glow (320T x 180T) and lens (160T x 90T) twice, the lens
 // input, the far discs, FINAL's image (640S x 360S), the grain. A glow image is the only third one in a row of one size, and
@@ -416,7 +464,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           user_folder = arguments[2];
         }
         if (arguments != nullptr) LocalFree(arguments);
-        std::ifstream port_settings(user_folder / "port_settings.txt");
+        port_settings_path = user_folder / "port_settings.txt";
+        std::ifstream port_settings(port_settings_path);
         std::string key;
         int value = 0;
         while (port_settings >> key >> value) {
@@ -428,24 +477,21 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       }
       reshade::log::message(reshade::log::level::info,
                             ("killzone2: picture height " + std::to_string(picture_height) + ", msaa " + std::to_string(msaa)).c_str());
-      if (msaa == 1) {
-        reshade::log::message(reshade::log::level::warning, "killzone2: MSAA OFF: the front buffer can't be told from the G-buffer, so HDR is off.");
-      } else {
-        constexpr auto ANY = renodx::utils::resource::ResourceUpgradeInfo::ANY;
-        constexpr auto BACK_BUFFER = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER;
-        for (const int16_t height : {static_cast<int16_t>(picture_height), BACK_BUFFER}) {
-          renodx::mods::swapchain::resource_upgrade_infos.push_back({
-              .old_format = reshade::api::format::b8g8r8a8_typeless,
-              .new_format = reshade::api::format::r16g16b16a16_float,
-              .dimensions = {.width = ANY, .height = height, .depth = ANY},
-              .min_dimensions = {.width = 1280, .height = 720, .depth = ANY},
-              .usage_include = reshade::api::resource_usage::render_target,
-              .samples = 1,
-          });
-        }
+      // Both rules always exist; OnCreateFrontBuffer turns them off while MSAA is OFF, also after a live switch.
+      constexpr auto ANY = renodx::utils::resource::ResourceUpgradeInfo::ANY;
+      constexpr auto BACK_BUFFER = renodx::utils::resource::ResourceUpgradeInfo::BACK_BUFFER;
+      for (const int16_t height : {static_cast<int16_t>(picture_height), BACK_BUFFER}) {
+        renodx::mods::swapchain::resource_upgrade_infos.push_back({
+            .old_format = reshade::api::format::b8g8r8a8_typeless,
+            .new_format = reshade::api::format::r16g16b16a16_float,
+            .dimensions = {.width = ANY, .height = height, .depth = ANY},
+            .min_dimensions = {.width = 1280, .height = 720, .depth = ANY},
+            .usage_include = reshade::api::resource_usage::render_target,
+            .samples = 1,
+        });
       }
 
-      reshade::register_event<reshade::addon_event::create_resource>(OnCreatePostImage);
+      reshade::register_event<reshade::addon_event::create_resource>(OnCreateFrontBuffer);
       reshade::register_event<reshade::addon_event::init_resource>(OnInitPostImage);
       reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);
       reshade::register_event<reshade::addon_event::create_resource_view>(OnCreatePostImageView);
@@ -471,6 +517,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 #ifndef NDEBUG
         reshade::unregister_event<reshade::addon_event::present>(OnPresentDevOverride);
 #endif
+        reshade::unregister_event<reshade::addon_event::create_resource>(OnCreateFrontBuffer);
         reshade::unregister_event<reshade::addon_event::create_resource>(OnCreatePostImage);
         reshade::unregister_event<reshade::addon_event::init_resource>(OnInitPostImage);
         reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPostImage);

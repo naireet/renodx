@@ -42,6 +42,9 @@ RESOLUTION above ORIGINAL); the post compute module gets it as one more push con
   picture stays SDR.
 - Large out-of-focus discs (strong depth of field) keep the vanilla (SDR) brightness: K2XPC makes them in 8 bits.
   Motion blur and small discs carry the overbright of their samples.
+- MSAA OFF: the picture stays SDR (ReShade.log says so), also after switching to OFF in game. With one sample the
+  front buffer can't be told from the G-buffer and the packed depth at creation, and upgrading those broke them
+  (see-through objects). K2XPC's docs: OFF isn't faster than ORIGINAL.
 
 ## Recapturing hashes after a K2XPC update
 1. `KZ_SPV_DUMP=<dir>` writes every engine pipeline's SPIR-V as `<K2XPC hash>.frag.spv`. The RenoDX hash is the
