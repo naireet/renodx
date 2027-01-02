@@ -10,6 +10,9 @@
 #define PUSH_CONSTANTS_OFFSET 0
 #endif
 
+// Tone Mapper setting 2. RenoDX's own types end at 3 (RenoDRT).
+#define TONE_MAP_TYPE_PSYCHOV 4.f
+
 struct ShaderInjectData {
   float peak_white_nits;
   float diffuse_white_nits;

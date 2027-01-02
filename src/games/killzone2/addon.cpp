@@ -46,6 +46,11 @@ float output_mode_hdr = 1.f;
 // tone mapping, so it rides on that module's own push constants (OnCreatePostLayout, OnPushPostConstants).
 float aim_depth_of_field = 1.f;
 
+// PsychoV has its own highlight colour, so RenoDRT's highlight saturation and blowout do nothing there.
+bool IsNotPsychoV() {
+  return shader_injection.tone_map_type != TONE_MAP_TYPE_PSYCHOV;
+}
+
 void ApplyRecommendedLook() {
   renodx::utils::settings::UpdateSettings({
       {"ToneMapType", 1.f},
@@ -83,19 +88,25 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         },
     },
     renodx::templates::settings::CreateDefaultSettings({
-        {"ToneMapType", &shader_injection.tone_map_type},
-        {"ToneMapPeakNits", &shader_injection.peak_white_nits},
-        {"ToneMapGameNits", &shader_injection.diffuse_white_nits},
-        {"ToneMapUINits", &shader_injection.graphics_white_nits},
-        {"ToneMapGammaCorrection", &shader_injection.gamma_correction},
-        {"ColorGradeExposure", &shader_injection.tone_map_exposure},
-        {"ColorGradeHighlights", &shader_injection.tone_map_highlights},
-        {"ColorGradeShadows", &shader_injection.tone_map_shadows},
-        {"ColorGradeContrast", &shader_injection.tone_map_contrast},
-        {"ColorGradeSaturation", &shader_injection.tone_map_saturation},
-        {"ColorGradeHighlightSaturation", &shader_injection.tone_map_highlight_saturation},
-        {"ColorGradeBlowout", &shader_injection.tone_map_blowout},
-        {"ColorGradeFlare", &shader_injection.tone_map_flare},
+        {"ToneMapType",
+         {
+             .binding = &shader_injection.tone_map_type,
+             .tooltip = "Vanilla: the game's SDR picture. RenoDRT (default): highlights keep their full colour. PsychoV-35: same brightness up to mid-grey, and very bright coloured lights turn paler, as the eye sees them.",
+             .labels = {"Vanilla", "RenoDRT", "PsychoV-35"},
+             .parse = [](float value) { return (value == 2.f ? TONE_MAP_TYPE_PSYCHOV : (value * 3.f)); },
+         }},
+        {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
+        {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
+        {"ToneMapUINits", {.binding = &shader_injection.graphics_white_nits}},
+        {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
+        {"ColorGradeExposure", {.binding = &shader_injection.tone_map_exposure}},
+        {"ColorGradeHighlights", {.binding = &shader_injection.tone_map_highlights}},
+        {"ColorGradeShadows", {.binding = &shader_injection.tone_map_shadows}},
+        {"ColorGradeContrast", {.binding = &shader_injection.tone_map_contrast}},
+        {"ColorGradeSaturation", {.binding = &shader_injection.tone_map_saturation}},
+        {"ColorGradeHighlightSaturation", {.binding = &shader_injection.tone_map_highlight_saturation, .is_enabled = &IsNotPsychoV}},
+        {"ColorGradeBlowout", {.binding = &shader_injection.tone_map_blowout, .is_enabled = &IsNotPsychoV}},
+        {"ColorGradeFlare", {.binding = &shader_injection.tone_map_flare}},
     }),
     {
         new renodx::utils::settings::Setting{
