@@ -148,11 +148,19 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         },
     },
     renodx::templates::settings::CreateDefaultSettings({
-        {"ToneMapType", &shader_injection.tone_map_type},
-        {"ToneMapPeakNits", &shader_injection.peak_white_nits},
-        {"ToneMapGameNits", &shader_injection.diffuse_white_nits},
-        {"ToneMapGammaCorrection", &shader_injection.gamma_correction},
-        {"SceneGradeStrength", &shader_injection.scene_grade_strength},
+        {
+            "ToneMapType",
+            {
+                .binding = &shader_injection.tone_map_type,
+                .tooltip = "Vanilla: the original game. RenoDRT: the original picture with highlights extended to the peak. "
+                           "PsychoV-35: the same picture and sliders, mapped to the display with a model of the eye's cones.",
+                .labels = {"Vanilla", "RenoDRT", "PsychoV-35"},
+            },
+        },
+        {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
+        {"ToneMapGameNits", {.binding = &shader_injection.diffuse_white_nits}},
+        {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
+        {"SceneGradeStrength", {.binding = &shader_injection.scene_grade_strength}},
     }),
     {
         new renodx::utils::settings::Setting{

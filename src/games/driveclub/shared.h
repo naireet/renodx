@@ -38,6 +38,9 @@ struct ShaderInjectData {
   float custom_compare_rows;
 };
 
+// The Tone Mapper setting reaches the shaders times 3 (the settings template's parse): 0, 3 and 6.
+#define TONE_MAP_TYPE_PSYCHOV35 6.f
+
 #ifndef __cplusplus
 
 #define RENODX_PEAK_WHITE_NITS               shader_injection.peak_white_nits

@@ -2,6 +2,7 @@
 #define SRC_GAMES_DRIVECLUB_COMPOSITE_HLSLI_
 
 #include "./shared.h"
+#include "../../shaders/tonemap/psychov/test35.hlsl"
 
 // Vanilla rendering: Tone Mapper Vanilla, or every other row in the same-frame comparison mode.
 bool UseVanilla(float4 position) {
@@ -91,16 +92,34 @@ float3 ToneMapComposite(
     if (RENODX_GAMMA_CORRECTION != 0.f) {
       peak_ratio = renodx::color::correct::Gamma(peak_ratio, true, RENODX_GAMMA_CORRECTION == 1.f ? 2.2f : 2.4f);
     }
-    // Roll off by one gain per pixel, from paper white up: below it the picture is left alone.
-    color = max(0, color);
-    float max_channel = renodx::math::Max(color);
-    float shoulder_start = min(1.f, 0.5f * peak_ratio);
     [branch]
-    if (max_channel > shoulder_start) {
-      float shoulder_range = peak_ratio - shoulder_start;
-      color *= (shoulder_start
-                + shoulder_range * renodx::tonemap::Neutwo((max_channel - shoulder_start) / shoulder_range))
-               / max_channel;
+    if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV35) {
+      // BT.2020, except for SDR. With little room above game brightness it is BT.709 too: the gamma
+      // correction curves the other way there and would lift a BT.2020 fit over the peak.
+      int target_gamut = (CUSTOM_OUTPUT_SDR != 0.f || peak_ratio < 2.f) ? 0 : 1;
+      // Same graded picture as the other mapper; only the roll-off and the colour of bright light differ.
+      // Compression 2 is the Neutwo curve: it leaves mid-grey and below alone at every peak, where the
+      // automatic value would darken the shadows.
+      color = renodx::color::bt709::from::BT2020(max(0, renodx::color::bt2020::from::BT709(color)));
+      color = renodx::tonemap::psychov::psychotm_test35(
+          color, peak_ratio,
+          1.f, 1.f, 1.f, 1.f, 1.f,  // exposure to purity: the sliders are already applied
+          1.f, 100.f, 1.f, 1.f, 0,  // not used by test35
+          1.f, 0.18f, min(0.18f, 0.5f * peak_ratio),
+          1.f, target_gamut,
+          1.f, 2.f);
+    } else {
+      // Roll off by one gain per pixel, from paper white up: below it the picture is left alone.
+      color = max(0, color);
+      float max_channel = renodx::math::Max(color);
+      float shoulder_start = min(1.f, 0.5f * peak_ratio);
+      [branch]
+      if (max_channel > shoulder_start) {
+        float shoulder_range = peak_ratio - shoulder_start;
+        color *= (shoulder_start
+                  + shoulder_range * renodx::tonemap::Neutwo((max_channel - shoulder_start) / shoulder_range))
+                 / max_channel;
+      }
     }
   }
 
