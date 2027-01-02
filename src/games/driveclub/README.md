@@ -90,6 +90,18 @@ The five unseen ones are ported from the 0.4.2 shaders. `ReShade.log` lists each
   brightness levels.
 - **Tone Mapper: Vanilla** keeps the game's clamp and LUT tonemap at SDR range. **Preset Off** also
   resets grading. **Output Mode: SDR** limits the picture to paper white for a quick A/B.
+- **Tone Mapper: PsychoV-37** is an experimental alternative to the default RenoDRT look. Both use the game's LUT
+  grade, the same sliders and the same peak, and match at mid-grey and below. Only the roll-off and the colour of bright
+  light differ: strong colours turn paler as they approach the peak, and they may use BT.2020. The model is
+  PsychoV test37 by Carlos Lopez (MIT), copied into `psychov/` from `mqhaji/renodx` b2844a69. Checked offline
+  only, not in the game yet:
+
+  | Grey input (1 = paper white 200) | RenoDRT, peak 600 | PsychoV, peak 600 | RenoDRT, peak 2300 | PsychoV, peak 2300 |
+  |---|---|---|---|---|
+  | 0.18 | 36.5 nits | 36.5 nits | 36.5 nits | 36.5 nits |
+  | 1 | 200 nits | 192 nits | 200 nits | 200 nits |
+  | 4 | 527 nits | 479 nits | 736 nits | 721 nits |
+  | 16 | 596 nits | 590 nits | 1852 nits | 1806 nits |
 - **Temperature** and **Tint** (Color Grading, 50 = the game's own D65 white) warm/cool and magenta/green the picture
   with a Bradford white-balance shift. Not in the original game; ignored with Tone Mapper set to Vanilla.
 - **Menu Bloom** (Effects, 50 = the original game) sets the bloom of the 3D scene behind the menus, such as the

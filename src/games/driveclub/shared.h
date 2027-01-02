@@ -39,7 +39,7 @@ struct ShaderInjectData {
 };
 
 // The Tone Mapper setting reaches the shaders times 3 (the settings template's parse): 0, 3 and 6.
-#define TONE_MAP_TYPE_PSYCHOV35 6.f
+#define TONE_MAP_TYPE_PSYCHOV37 6.f
 
 #ifndef __cplusplus
 

@@ -153,8 +153,8 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             {
                 .binding = &shader_injection.tone_map_type,
                 .tooltip = "Vanilla: the original game. RenoDRT: the original picture with highlights extended to the peak. "
-                           "PsychoV-35: the same picture and sliders, mapped to the display with a model of the eye's cones.",
-                .labels = {"Vanilla", "RenoDRT", "PsychoV-35"},
+                           "PsychoV-37: the same picture and sliders, mapped to the display with a model of the eye's cones.",
+                .labels = {"Vanilla", "RenoDRT", "PsychoV-37"},
             },
         },
         {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},
