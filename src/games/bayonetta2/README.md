@@ -10,12 +10,31 @@ picture; this mod keeps the range the game itself computes.
   everything above SDR white. That image and the BGRA8 window image are upgraded to `RGBA16F`.
 - The final composite is replaced: `0xAB8B5666` (grading curve, saturation, gradient, bloom), `0x6E8839CA` (with
   screen distortion), `0xE884DDB2` (with a film overlay) and `0x76343B20` (plain copy). The vanilla maths are kept.
-  Up to SDR white the picture is the game's; above it the largest channel rolls off to peak / game brightness, with
-  half the hue taken from the game's own per-channel clip.
+  The looks live in `tonemap/tonemap.glsl`, shared by all four.
 - The auto-exposure meter (`0x65868284`) and the bloom extract (`0x01329A9C`) clamp their input as the 8-bit image
   did, so exposure and bloom stay vanilla.
 - The swapchain becomes HDR10. RenoDX's proxy decodes the game's codes, draws the HUD at UI brightness, clamps the
   final picture to peak and encodes PQ.
+
+## Looks
+
+| Tone Mapper | Picture |
+|---|---|
+| Vanilla | The game's own, cut at SDR white |
+| HDR (default) | The game's own up to SDR white. Above it the largest channel rolls off to peak / game brightness, with half the hue taken from the game's own per-channel clip |
+| Vanilla+ | The game's own up to mid-grey (0.18), then one smooth per-channel curve to the peak |
+| PsychoV 31 | The same base and curve, applied in cone space above mid-grey and fitted to BT.709 |
+
+The Color Grading sliders (exposure, highlights, shadows, contrast, saturation, blowout, flare) work on Vanilla+ and
+PsychoV and change nothing at their defaults. They are greyed out for the other two looks and for SDR output.
+
+The grading, the curve and the PsychoV 31 port are by Musa Haji and Carlos Lopez (MIT), from
+[mqhaji/renodx](https://github.com/mqhaji/renodx) `src/games/rdr2vk`.
+
+## Verification
+
+Build `bayonetta2` (Release), start the game and switch the Tone Mapper in a bright scene: dark and mid tones must not
+move, only the highlights. Saturation at 0 must give a black and white picture in Vanilla+ and PsychoV.
 
 ## Requirements
 
@@ -28,6 +47,7 @@ picture; this mod keeps the range the game itself computes.
 
 ## Known gaps
 
+- The new looks were measured offline on colour ramps, not yet in the game.
 - `0x6E8839CA` and `0xE884DDB2` were found in the shader cache and compile, but have not been seen in play.
 - Other fullscreen effects (movies, fades, depth of field) are not replaced.
 

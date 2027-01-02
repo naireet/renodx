@@ -2,6 +2,7 @@
 // Bayonetta 2 final composite with a film overlay (B2recomp 0.3.5, translated guest shader, decompiled with spirv-cross).
 // Vanilla maths verbatim; RenoDX changes are marked.
 #extension GL_EXT_demote_to_helper_invocation : require
+#extension GL_GOOGLE_include_directive : require
 layout(set = 0, binding = 51, std430) readonly buffer CB11
 {
     uint c11[];
@@ -14,20 +15,7 @@ layout(set = 0, binding = 42, std430) readonly buffer CB2
 {
     uint c2[];
 } _791;
-layout(push_constant, std430) uniform MXPC
-{
-    uvec2 mx_alpha;
-    float mx_point_size;
-    // RenoDX injection (ShaderInjectData in shared.h), appended after the guest's 16 bytes.
-    layout(offset = 16) float rdx_peak_nits;
-    float rdx_game_nits;
-    float rdx_ui_nits;
-    float rdx_tone_map_type;
-    float rdx_gamma_correction;
-    float rdx_swap_chain_output_preset;
-    float rdx_output_hdr;
-    float rdx_highlights;
-} _25;
+#include "./tonemap/tonemap.glsl"
 layout(set = 1, binding = 40) uniform sampler2D mx_t0_sampler2D;
 layout(set = 1, binding = 42) uniform sampler2D mx_t2_sampler2D;
 layout(set = 1, binding = 43) uniform sampler2D mx_t3_sampler2D;
@@ -256,32 +244,9 @@ void main()
     r1 = floatBitsToUint(f_43);
     float f_44 = fma(uintBitsToFloat(r2), uintBitsToFloat(r8), uintBitsToFloat(r2));
     r2 = floatBitsToUint(f_44);
-    // RenoDX: the game has no tonemap. Its materials write display codes and the 8-bit scene image cut them at 1; that
-    // image is RGBA16F now, so the range is here. Up to SDR white the picture is the game's own. Above it the largest
-    // channel rolls off to peak / game brightness.
+    // RenoDX: the game has no tonemap; the looks are in tonemap/tonemap.glsl.
     {
-        vec3 rdx_code = vec3(uintBitsToFloat(r0), uintBitsToFloat(r1), uintBitsToFloat(r2));
-        rdx_code = clamp(mix(rdx_code, vec3(0.0), isnan(rdx_code)), vec3(0.0), vec3(16.0));
-        if (_25.rdx_tone_map_type != 0.0 && _25.rdx_output_hdr != 0.0) {
-            bool rdx_srgb = _25.rdx_gamma_correction == 0.0;
-            vec3 rdx_linear = rdx_srgb
-                ? mix(rdx_code / 12.92, pow((rdx_code + 0.055) / 1.055, vec3(2.4)), greaterThan(rdx_code, vec3(0.04045)))
-                : pow(rdx_code, vec3(2.2));
-            float rdx_max = max(rdx_linear.r, max(rdx_linear.g, rdx_linear.b));
-            if (rdx_max > 1.0) {
-                float rdx_range = max(_25.rdx_peak_nits / _25.rdx_game_nits - 1.0, 1e-3);
-                float rdx_over = (rdx_max - 1.0) * _25.rdx_highlights;
-                // Half the hue comes from the game's own per-channel clip, which turns bright gold yellow, not orange.
-                rdx_linear = mix(rdx_linear / rdx_max, min(rdx_linear, vec3(1.0)), 0.5)
-                             * (1.0 + rdx_range * (1.0 - exp(-rdx_over / rdx_range)));
-            }
-            rdx_linear *= _25.rdx_game_nits / _25.rdx_ui_nits;
-            rdx_code = rdx_srgb
-                ? mix(rdx_linear * 12.92, 1.055 * pow(rdx_linear, vec3(1.0 / 2.4)) - 0.055, greaterThan(rdx_linear, vec3(0.0031308)))
-                : pow(rdx_linear, vec3(1.0 / 2.2));
-        } else {
-            rdx_code = min(rdx_code, vec3(1.0));
-        }
+        vec3 rdx_code = ApplyToneMap(vec3(uintBitsToFloat(r0), uintBitsToFloat(r1), uintBitsToFloat(r2)));
         r0 = floatBitsToUint(rdx_code.r);
         r1 = floatBitsToUint(rdx_code.g);
         r2 = floatBitsToUint(rdx_code.b);

@@ -6,6 +6,7 @@
 #define ImTextureID                   ImU64
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
+#include <cmath>
 #include <string>
 
 #include <deps/imgui/imgui.h>
@@ -30,6 +31,11 @@ renodx::mods::shader::CustomShaders custom_shaders = {};
 
 ShaderInjectData shader_injection;
 
+// SDR output shows the vanilla picture, whatever the look.
+bool IsGradingEnabled() {
+  return shader_injection.tone_map_type >= 2.f && shader_injection.output_hdr != 0.f;
+}
+
 renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSettings({
     {
         new renodx::utils::settings::Setting{
@@ -39,8 +45,11 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .default_value = 1.f,
             .label = "Tone Mapper",
             .section = "Tone Mapping",
-            .tooltip = "Vanilla clips at SDR white, as the game does. HDR keeps the range the 8-bit scene image threw away.",
-            .labels = {"Vanilla", "HDR"},
+            .tooltip = "Vanilla: clips at SDR white, as the game does.\n"
+                       "HDR: the game's picture up to SDR white, then up to your peak.\n"
+                       "Vanilla+: the game's picture up to mid-grey, then one smooth curve up to your peak.\n"
+                       "PsychoV 31: like Vanilla+, with colors handled the way the eye sees them.",
+            .labels = {"Vanilla", "HDR", "Vanilla+", "PsychoV 31"},
         },
         new renodx::utils::settings::Setting{
             .key = "Highlights",
@@ -48,8 +57,9 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
             .default_value = 50.f,
             .label = "Highlights",
             .section = "Tone Mapping",
-            .tooltip = "How fast light above SDR white climbs to peak brightness. 50 is the game's own light.",
+            .tooltip = "For the HDR look. How fast light above SDR white climbs to peak brightness. 50 is the game's own light.",
             .max = 100.f,
+            .is_enabled = []() { return shader_injection.tone_map_type == 1.f && shader_injection.output_hdr != 0.f; },
             .parse = [](float value) { return value * 0.02f; },
         },
         // A Vulkan swapchain's colour space is fixed when it is created, so SDR output stays in the
@@ -73,6 +83,95 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         {"ToneMapGammaCorrection", {.binding = &shader_injection.gamma_correction}},
     }),
     {
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeExposure",
+            .binding = &shader_injection.grade_exposure,
+            .default_value = 1.f,
+            .label = "Exposure",
+            .section = "Color Grading",
+            .tooltip = "Brightness of the whole picture. 1.00 is the game's own.",
+            .max = 2.f,
+            .format = "%.2f",
+            .is_enabled = &IsGradingEnabled,
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeHighlights",
+            .binding = &shader_injection.grade_highlights,
+            .default_value = 50.f,
+            .label = "Highlights",
+            .section = "Color Grading",
+            .tooltip = "Raises or lowers bright areas. 50 changes nothing.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return value * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeShadows",
+            .binding = &shader_injection.grade_shadows,
+            .default_value = 50.f,
+            .label = "Shadows",
+            .section = "Color Grading",
+            .tooltip = "Raises or lowers dark areas. 50 changes nothing.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return value * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeContrast",
+            .binding = &shader_injection.grade_contrast,
+            .default_value = 50.f,
+            .label = "Contrast",
+            .section = "Color Grading",
+            .tooltip = "Spreads dark and bright apart around mid-grey. 50 changes nothing.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return value * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeSaturation",
+            .binding = &shader_injection.grade_saturation,
+            .default_value = 50.f,
+            .label = "Saturation",
+            .section = "Color Grading",
+            .tooltip = "Color strength. 50 changes nothing, 0 is black and white.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return value * 0.02f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeBlowout",
+            .binding = &shader_injection.grade_dechroma,
+            .default_value = 0.f,
+            .label = "Blowout",
+            .section = "Color Grading",
+            .tooltip = "Fades very bright colors towards white. 0 is off.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return value * 0.01f; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "ColorGradeFlare",
+            .binding = &shader_injection.grade_flare,
+            .default_value = 0.f,
+            .label = "Flare",
+            .section = "Color Grading",
+            .tooltip = "Deepens near-black to counter haze. 0 is off.",
+            .is_enabled = &IsGradingEnabled,
+            .parse = [](float value) { return 0.1f * std::pow(value * 0.01f, 10.f); },
+        },
+        new renodx::utils::settings::Setting{
+            .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+            .label = "Reset Grading",
+            .section = "Color Grading",
+            .tooltip = "Puts these sliders back to where they change nothing.",
+            .is_enabled = &IsGradingEnabled,
+            .on_change = []() {
+              renodx::utils::settings::UpdateSettings({
+                  {"ColorGradeExposure", 1.f},
+                  {"ColorGradeHighlights", 50.f},
+                  {"ColorGradeShadows", 50.f},
+                  {"ColorGradeContrast", 50.f},
+                  {"ColorGradeSaturation", 50.f},
+                  {"ColorGradeBlowout", 0.f},
+                  {"ColorGradeFlare", 0.f},
+              });
+            },
+        },
         new renodx::utils::settings::Setting{
             .value_type = renodx::utils::settings::SettingValueType::TEXT,
             .label = "B2recomp 0.3.5. Start the game with SSBU_VK_GPL=0 so its shaders can be replaced, and hdr = off.",

@@ -3,7 +3,7 @@
 
 // Shader injection rides on Vulkan push constants. B2recomp's guest pipeline layouts already push 16 bytes to
 // every graphics stage (alpha test, point size), so the replaced guest shaders read these members from offset 16
-// (composite_*.frag.vk.glsl mirror the order). RenoDX's own swapchain proxy pipeline has no other push constants
+// (tonemap/tonemap.glsl mirrors the order). RenoDX's own swapchain proxy pipeline has no other push constants
 // and uses 0.
 struct ShaderInjectData {
   float peak_white_nits;
@@ -15,6 +15,15 @@ struct ShaderInjectData {
   float swap_chain_output_preset;
   float output_hdr;
   float highlights;
+
+  float grade_exposure;
+  float grade_highlights;
+  float grade_shadows;
+  float grade_contrast;
+
+  float grade_saturation;
+  float grade_dechroma;
+  float grade_flare;
 };
 
 #ifndef __cplusplus
