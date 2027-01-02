@@ -4,7 +4,7 @@
 // factor in alpha, so this writes the whole frame (alpha 1) tone mapped for HDR.
 #define PUSH_CONSTANTS_OFFSET 64
 #include "./shared.h"
-#include "../../shaders/tonemap/psychov/test35.hlsl"
+#include "./psychov/test37.hlsli"
 
 [[vk::binding(0, 1)]]
 Sampler2D lens_texture;
@@ -13,7 +13,7 @@ Sampler2D frame_texture;
 [[vk::binding(2, 1)]]
 Sampler2D noise_texture;
 
-// PsychoV-35 on the same base as RenoDRT: up to mid-grey the brightness is RenoDRT's, above it PsychoV's own curve takes over (fully
+// PsychoV-37 on the same base as RenoDRT: up to mid-grey the brightness is RenoDRT's, above it PsychoV's own curve takes over (fully
 // from paper white), so switching changes highlights and colour, not the overall brightness.
 float3 PsychoVToneMap(float3 untonemapped) {
   if (all(untonemapped <= 0.f)) return 0.f;
@@ -31,15 +31,14 @@ float3 PsychoVToneMap(float3 untonemapped) {
     peak = renodx::color::correct::Gamma(peak, true, config.gamma_correction == 1.f ? 2.2f : 2.4f);
   }
 
-  // Graded around mid-grey as RenoDRT does. Lowered shadows can take near-black below zero, which test35 turns into NaN.
+  // Graded around mid-grey as RenoDRT does. Lowered shadows can take near-black below zero, which a tone curve has no use for.
   float3 graded = max(0.f, renodx::color::grade::UserColorGrading(
       untonemapped, config.tone_map_exposure, config.tone_map_highlights, config.tone_map_shadows, 1.f, 1.f, 0.f, 0.f));
-  // Contrast 0 would divide by zero. After the saturation: test35's defaults up to the 0.18 anchors, BT.2020 target (1), and
+  // Contrast 0 would divide by zero. After the saturation: cone response, the two 0.18 anchors, full gamut fit to BT.2020 (1), and
   // automatic compression (0), which keeps paper white closest to the original on a 600-nit peak.
-  float3 color = renodx::tonemap::psychov::psychotm_test35(
+  float3 color = renodx::tonemap::psychov::psychotm_test37(
       graded, peak, 1.f, 1.f, 1.f, max(config.tone_map_contrast, 0.01f), RENODX_TONE_MAP_SATURATION,
-      1.f, 100.f, 1.f, 1.f, 0, 1.f, 0.18f, 0.18f, 1.f, 1, 1.f, 0.f);
-
+      1.f, 0.18f, 0.18f, 1.f, 1, 0.f);
   float base_ratio = renodx::math::DivideSafe(base_y, renodx::color::y::from::BT709(color), 1.f);
   float psychov_amount = smoothstep(log2(0.18f), 0.f, log2(max(renodx::math::Max(color), 0.18f)));
   return color * lerp(base_ratio, 1.f, psychov_amount);

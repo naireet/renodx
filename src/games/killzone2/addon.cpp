@@ -91,8 +91,8 @@ renodx::utils::settings::Settings settings = renodx::templates::settings::JoinSe
         {"ToneMapType",
          {
              .binding = &shader_injection.tone_map_type,
-             .tooltip = "Vanilla: the game's SDR picture. RenoDRT (default): highlights keep their full colour. PsychoV-35: same brightness up to mid-grey, and very bright coloured lights turn paler, as the eye sees them.",
-             .labels = {"Vanilla", "RenoDRT", "PsychoV-35"},
+             .tooltip = "Vanilla: the game's SDR picture. RenoDRT (default): highlights keep their full colour. PsychoV-37: same brightness up to mid-grey, and very bright coloured lights turn paler, as the eye sees them.",
+             .labels = {"Vanilla", "RenoDRT", "PsychoV-37"},
              .parse = [](float value) { return (value == 2.f ? TONE_MAP_TYPE_PSYCHOV : (value * 3.f)); },
          }},
         {"ToneMapPeakNits", {.binding = &shader_injection.peak_white_nits}},

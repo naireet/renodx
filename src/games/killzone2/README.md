@@ -23,11 +23,15 @@ brightness. Built against **K2XPC 1.1.0** (dodoflump/K2XPC).
   order post_hd makes its image set in, at any POST EFFECTS RESOLUTION and screen shape, and again after a change
   in game (ReShade.log: "post effects at WxH, glow and FINAL images to RGBA16F").
 - `compose_0x9D4CF431.frag.slang`: the engine's last draw before the HUD (K2XPC program CE1376EE86C36C11). It
-  adds lens reflections and grain as vanilla, decodes the over-white factor, tone maps with RenoDRT and writes
+  adds lens reflections and grain as vanilla, decodes the over-white factor, tone maps (RenoDRT or PsychoV) and writes
   the whole frame. The front buffer is upgraded to RGBA16F only where this draw renders (shader-keyed hotswap),
   because the G-buffer shares its format and size.
 - The HUD blends over it in the same gamma intermediate; RenoDX's proxy encodes HDR10 at present.
 - Tone Mapper "Vanilla" gives the SDR picture (at UI brightness) for A/B.
+- Tone Mapper "PsychoV-37" (option, RenoDRT stays the default; switches live): the same brightness as RenoDRT up to mid-grey, then
+  PsychoV's own curve and colour, so very bright coloured lights turn paler. Same peak, game brightness and sliders; Highlight
+  Saturation and Blowout are greyed out because it handles highlight colour itself. `psychov/` holds ShortFuse's experimental
+  test37 (MIT), copied from mqhaji/renodx b2844a69 because it isn't in the shared shader library yet.
 
 ## Recommended look
 Defaults are the recommended look (Recommended button restores them). "Highlights Above White" scales how much
